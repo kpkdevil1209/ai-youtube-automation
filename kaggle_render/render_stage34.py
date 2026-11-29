@@ -67,8 +67,8 @@ def stage4_assemble(sc, meta):
         "[Events]", "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text", f"Dialogue: 1,0:00:00.00,0:00:02.20,Hook,,0,0,0,,{sc['hook']}",
     ] + [f"Dialogue: 0,{fmt(b['t'])},{fmt(b['e'])},Pop,,0,0,0,,{{\\fscx92\\fscy92\\t(0,85,\\fscx108\\fscy108)}}{sw(re.sub(r'[{}]', '', b['w']))}" for b in meta["beats"]]))
     ins, fp, cats = [], [], []
-    mvs = {2: "scale=1188:2112:force_original_aspect_ratio=increase,crop=1188:2112,crop=1080:1920:x='min(t*65,iw-1080)':y='(ih-1920)/2'", 7: "scale=1188:2112:force_original_aspect_ratio=increase,crop=1188:2112,crop=1080:1920:x='min(t*65,iw-1080)':y='(ih-1920)/2'", 3: "scale=1188:2112:force_original_aspect_ratio=increase,crop=1188:2112,crop=1080:1920:x='max(0,iw-1080-t*65)':y='(ih-1920)/2'", 8: "scale=1188:2112:force_original_aspect_ratio=increase,crop=1188:2112,crop=1080:1920:x='max(0,iw-1080-t*65)':y='(ih-1920)/2'", 4: "scale=1140:2026:force_original_aspect_ratio=increase,crop=1140:2026,crop=1080:1920:x='(iw-1080)/2+sin(t*28)*14':y='(ih-1920)/2+cos(t*22)*10'", 1: "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,scale=w=trunc(iw*max(1.01,1.14-0.07*t)/2)*2:h=-2:eval=frame,crop=1080:1920", 5: "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,scale=w=trunc(iw*max(1.01,1.14-0.07*t)/2)*2:h=-2:eval=frame,crop=1080:1920"}
-    d_mv = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,scale=w=trunc(iw*(1+0.11*t)/2)*2:h=-2:eval=frame,crop=1080:1920"
+    mvs = {2: "scale=1188:2112:force_original_aspect_ratio=increase,crop=1188:2112,crop=1080:1920:x='min(t*65,iw-1080)':y='(ih-1920)/2'", 7: "scale=1188:2112:force_original_aspect_ratio=increase,crop=1188:2112,crop=1080:1920:x='min(t*65,iw-1080)':y='(ih-1920)/2'", 3: "scale=1188:2112:force_original_aspect_ratio=increase,crop=1188:2112,crop=1080:1920:x='max(0,iw-1080-t*65)':y='(ih-1920)/2'", 8: "scale=1188:2112:force_original_aspect_ratio=increase,crop=1188:2112,crop=1080:1920:x='max(0,iw-1080-t*65)':y='(ih-1920)/2'", 4: "scale=1140:2026:force_original_aspect_ratio=increase,crop=1140:2026,crop=1080:1920:x='(iw-1080)/2+sin(t*28)*14':y='(ih-1920)/2+cos(t*22)*10'", 1: "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,scale=w='trunc(iw*max(1.01,1.14-0.07*t)/2)*2':h='trunc(ih*max(1.01,1.14-0.07*t)/2)*2':eval=frame,crop=1080:1920", 5: "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,scale=w='trunc(iw*max(1.01,1.14-0.07*t)/2)*2':h='trunc(ih*max(1.01,1.14-0.07*t)/2)*2':eval=frame,crop=1080:1920"}
+    d_mv = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,scale=w='trunc(iw*(1+0.11*t)/2)*2':h='trunc(ih*(1+0.11*t)/2)*2':eval=frame,crop=1080:1920"
     for i in range(10):
         c = f"/tmp/c_{i}.mp4"; ins.extend(["-i", c]); dt = max(0.8, cuts[i + 1] - cuts[i]); sp = dt / max(0.5, dur_of(c))
         fx = ",colorbalance=rm=0.12:gm=-0.04:bm=-0.04,fade=t=in:st=0:d=0.09:color=white" if i == 6 else (",fade=t=in:st=0:d=0.08:color=white" if i == 9 else "")
@@ -76,10 +76,10 @@ def stage4_assemble(sc, meta):
     rs, tw = int(cuts[5] * 1000), int(cuts[6] * 1000)
     fp.extend([
         "".join(cats) + "concat=n=10:v=1:a=0,eq=contrast=1.08:saturation=1.18,vignette=angle=PI/5,noise=alls=3:allf=t+u,ass=/tmp/subs.ass,format=yuv420p[vout]",
-        "[10:a]aresample=44100,aformat=channel_layouts=stereo,equalizer=f=120:width_type=q:width=1.0:g=3,equalizer=f=3200:width_type=q:width=1.2:g=3.5,acompressor=threshold=-18dB:ratio=3.5:attack=5:release=60:makeup=1.5,dynaudnorm,volume=1.16,asplit=2[va][sc]",
+        "[10:a]aresample=44100,aformat=channel_layouts=stereo,equalizer=f=120:width_type=q:width=1.0:g=3,equalizer=f=3200:width_type=q:width=1.2:g=3.5,acompressor=threshold=0.126:ratio=3.5:attack=5:release=60:makeup=1.5,dynaudnorm,volume=1.16,asplit=2[va][sc]",
         f"anoisesrc=c=brown:a=0.05:r=44100:d={dur:.2f},lowpass=f=100,aformat=channel_layouts=stereo[dr]",
         f"aevalsrc='if(lt(mod(t,0.5),0.04),0.045*sin(2*PI*1100*t)*exp(-60*mod(t,0.5)),0)':s=44100:d={dur:.2f},aformat=channel_layouts=stereo[tk]",
-        f"aevalsrc='0.18*sin(2*PI*60*t)*exp(-mod(t,0.8)*12)*(mod(t,0.8)<0.25)+0.15*sin(2*PI*50*t)*exp(-mod(t+0.65,0.8)*12)*(mod(t+0.65,0.8)<0.25)':s=44100:d={dur:.2f},aformat=channel_layouts=stereo[hb]",
+        f"aevalsrc='0.18*sin(2*PI*60*t)*exp(-mod(t,0.8)*12)*lt(mod(t,0.8),0.25)+0.15*sin(2*PI*50*t)*exp(-mod(t+0.65,0.8)*12)*lt(mod(t+0.65,0.8),0.25)':s=44100:d={dur:.2f},aformat=channel_layouts=stereo[hb]",
         "[dr][tk][hb]amix=inputs=3:duration=first:normalize=0[bed];[bed][sc]sidechaincompress=threshold=0.04:ratio=5:attack=10:release=180[bg_duck]",
         "aevalsrc='0.28*sin(2*PI*if(lt(t,0.5),130-100*t,30)*t)*exp(-4.5*t)':s=44100:d=0.8,aformat=channel_layouts=stereo[hk]",
         f"aevalsrc='0.14*sin(2*PI*(55+180*t)*t)*t':s=44100:d=1.4,aformat=channel_layouts=stereo,adelay={rs}|{rs}[rs]",
@@ -88,7 +88,8 @@ def stage4_assemble(sc, meta):
         *[f"anoisesrc=c=pink:a=0.14:r=44100:d=0.18,bandpass=f=900:t=h:w=700,afade=t=in:d=0.05,afade=t=out:st=0.07:d=0.11,aformat=channel_layouts=stereo,adelay={int(cuts[c]*1000)}|{int(cuts[c]*1000)}[wh{k}]" for k, c in enumerate((1, 3, 6, 8), 1)],
         "[va][bg_duck][hk][rs][tw][ng][wh1][wh2][wh3][wh4]amix=inputs=10:duration=first:normalize=0,alimiter=limit=0.95:level=0[aout]",
     ])
-    res = subprocess.run(["ffmpeg", "-y"] + ins + ["-i", "/tmp/voice.wav", "-filter_complex", ";".join(fp), "-map", "[vout]", "-map", "[aout]", "-t", f"{dur:.3f}", "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", f"{OUT}/final_output.mp4"], capture_output=True, text=True)
-    if res.returncode: print(res.stderr[-2000:]); raise RuntimeError("Stage 4 failed")
+    P("/tmp/fc.txt").write_text(";".join(fp))
+    res = subprocess.run(["ffmpeg", "-y"] + ins + ["-i", "/tmp/voice.wav", "-filter_complex_script", "/tmp/fc.txt", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur:.3f}", "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", f"{OUT}/final_output.mp4"], capture_output=True, text=True)
+    if res.returncode: print(res.stderr[:1200], res.stderr[-1200:]); raise RuntimeError("Stage 4 failed")
     out_p = f"{OUT}/final_output.mp4"
     if os.path.getsize(out_p) < 100000 or not (14.0 <= dur_of(out_p) <= 15.95): raise RuntimeError("Output invalid")
