@@ -71,22 +71,25 @@ def stage4_assemble(sc, meta):
     d_mv = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,scale=w='trunc(iw*(1+0.11*t)/2)*2':h='trunc(ih*(1+0.11*t)/2)*2':eval=frame,crop=1080:1920"
     for i in range(10):
         c = f"/tmp/c_{i}.mp4"; ins.extend(["-i", c]); dt = max(0.8, cuts[i + 1] - cuts[i]); sp = dt / max(0.5, dur_of(c))
-        fx = ",colorbalance=rm=0.12:gm=-0.04:bm=-0.04,fade=t=in:st=0:d=0.09:color=white" if i == 6 else (",fade=t=in:st=0:d=0.08:color=white" if i == 9 else "")
+        fx = ",colorbalance=rm=0.12:gm=-0.04:bm=-0.04,fade=t=in:st=0:d=0.09:color=white" if i == 6 else (",fade=t=in:st=0:d=0.08:color=white" if i == 9 else (",colorbalance=rm=0.08:gm=-0.03:bm=-0.03" if i == 0 else (",colorbalance=bs=0.05:bm=0.04:rs=-0.03" if i % 2 == 0 else "")))
         fp.append(f"[{i}:v]setpts={sp:.4f}*PTS,framerate=fps=30,{mvs.get(i, d_mv)},trim=duration={dt:.3f},setpts=PTS-STARTPTS{fx}[v{i}]"); cats.append(f"[v{i}]")
-    rs, tw = int(cuts[5] * 1000), int(cuts[6] * 1000)
+    f1, rs, tw = int(cuts[4] * 1000), int(cuts[5] * 1000), int(cuts[6] * 1000)
     fp.extend([
-        "".join(cats) + "concat=n=10:v=1:a=0,eq=contrast=1.08:saturation=1.18,vignette=angle=PI/5,noise=alls=3:allf=t+u,ass=/tmp/subs.ass,format=yuv420p[vout]",
+        "".join(cats) + "concat=n=10:v=1:a=0,unsharp=5:5:0.75:5:5:0.0,eq=contrast=1.08:saturation=1.18,vignette=angle=PI/5,noise=alls=3:allf=t+u,ass=/tmp/subs.ass,format=yuv420p[vout]",
         "[10:a]aresample=44100,aformat=channel_layouts=stereo,equalizer=f=120:width_type=q:width=1.0:g=3,equalizer=f=3200:width_type=q:width=1.2:g=3.5,acompressor=threshold=0.126:ratio=3.5:attack=5:release=60:makeup=1.5,dynaudnorm,volume=1.16,asplit=2[va][sc]",
-        f"anoisesrc=c=brown:a=0.05:r=44100:d={dur:.2f},lowpass=f=100,aformat=channel_layouts=stereo[dr]",
+        f"anoisesrc=c=brown:a=0.045:r=44100:d={dur:.2f},lowpass=f=100,aformat=channel_layouts=stereo[dr]",
+        f"aevalsrc='0.032*sin(2*PI*55*t)+0.022*sin(2*PI*82.4*t)+0.012*sin(2*PI*116.5*t)':s=44100:d={dur:.2f},lowpass=f=180,aformat=channel_layouts=stereo[om]",
         f"aevalsrc='if(lt(mod(t,0.5),0.04),0.045*sin(2*PI*1100*t)*exp(-60*mod(t,0.5)),0)':s=44100:d={dur:.2f},aformat=channel_layouts=stereo[tk]",
         f"aevalsrc='0.18*sin(2*PI*60*t)*exp(-mod(t,0.8)*12)*lt(mod(t,0.8),0.25)+0.15*sin(2*PI*50*t)*exp(-mod(t+0.65,0.8)*12)*lt(mod(t+0.65,0.8),0.25)':s=44100:d={dur:.2f},aformat=channel_layouts=stereo[hb]",
-        "[dr][tk][hb]amix=inputs=3:duration=first:normalize=0[bed];[bed][sc]sidechaincompress=threshold=0.04:ratio=5:attack=10:release=180[bg_duck]",
+        "[dr][om][tk][hb]amix=inputs=4:duration=first:normalize=0[bed];[bed][sc]sidechaincompress=threshold=0.04:ratio=5:attack=10:release=180[bg_duck]",
         "aevalsrc='0.28*sin(2*PI*if(lt(t,0.5),130-100*t,30)*t)*exp(-4.5*t)':s=44100:d=0.8,aformat=channel_layouts=stereo[hk]",
         f"aevalsrc='0.14*sin(2*PI*(55+180*t)*t)*t':s=44100:d=1.4,aformat=channel_layouts=stereo,adelay={rs}|{rs}[rs]",
         f"aevalsrc='0.36*sin(2*PI*if(lt(t,0.8),140-110*t,30)*t)*exp(-3.5*t)':s=44100:d=1.4,aformat=channel_layouts=stereo,adelay={tw}|{tw}[tw]",
         f"aevalsrc='0.045*sin(2*PI*2800*t)*exp(-2.8*t)':s=44100:d=1.2,aformat=channel_layouts=stereo,adelay={tw}|{tw}[ng]",
+        f"aevalsrc='0.22*sin(2*PI*2600*t)*exp(-95*t)+0.16*sin(2*PI*4100*t)*exp(-140*t)':s=44100:d=0.12,aformat=channel_layouts=stereo,adelay={f1}|{f1}[fl1]",
+        f"aevalsrc='0.22*sin(2*PI*2600*t)*exp(-95*t)+0.16*sin(2*PI*4100*t)*exp(-140*t)':s=44100:d=0.12,aformat=channel_layouts=stereo,adelay={tw}|{tw}[fl2]",
         *[f"anoisesrc=c=pink:a=0.14:r=44100:d=0.18,bandpass=f=900:t=h:w=700,afade=t=in:d=0.05,afade=t=out:st=0.07:d=0.11,aformat=channel_layouts=stereo,adelay={int(cuts[c]*1000)}|{int(cuts[c]*1000)}[wh{k}]" for k, c in enumerate((1, 3, 6, 8), 1)],
-        "[va][bg_duck][hk][rs][tw][ng][wh1][wh2][wh3][wh4]amix=inputs=10:duration=first:normalize=0,alimiter=limit=0.95:level=0[aout]",
+        f"[va][bg_duck][hk][rs][tw][ng][fl1][fl2][wh1][wh2][wh3][wh4]amix=inputs=12:duration=first:normalize=0,alimiter=limit=0.95:level=0,afade=t=in:d=0.10,afade=t=out:st={max(0.5,dur-0.20):.2f}:d=0.20[aout]",
     ])
     P("/tmp/fc.txt").write_text(";".join(fp))
     res = subprocess.run(["ffmpeg", "-y"] + ins + ["-i", "/tmp/voice.wav", "-filter_complex_script", "/tmp/fc.txt", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur:.3f}", "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", f"{OUT}/final_output.mp4"], capture_output=True, text=True)
