@@ -4,32 +4,15 @@ OUT, REPO = "/kaggle/working", "kpkdevil1209/ai-youtube-automation"
 LEAK_RE = re.compile(r"(under\s*\d+\s*chars?|characters?|file\s*#?\d*|icy\s*cola|and\s+that\s+is\s+why|#shorts?|title:)", re.I)
 SPK_RE = re.compile(r"(?im)(?:^\s*[mf]\s*:|(?:^|\s)(?:[smf]\d+|speaker\s*\d*|narrator|host|voiceover|vo)\s*:)\s*|\[[^\]]*\]|\([^)]*\)|[*_#]")
 VAGUE_RE = re.compile(r"^(?:you'?re in|imagine|picture this|in (?:19|20)\d\d|scientists|researchers|did you know|have you ever)", re.I)
+BAD_T_RE = re.compile(r"(scientists|researchers|new study|breakthrough|you won'?t believe|top \d+|secret trick|life hack)", re.I)
+GOOD_T_RE = re.compile(r"^(?:what happens|what if|why |how |the \d{4} )", re.I)
 PHYS_RE = re.compile(r"\b(push|pull|tear|puls|swell|crush|burst|flow|vibrat|snap|flood|collaps|squeez|expand|glow|crack|rip|pump|tighten|shak)\w*\b", re.I)
-TOPICS = [
-    "What happens inside your body if you swallow tiny neodymium magnets",
-    "What happens to your brain inside a zero-sound dark room",
-    "What if humans had a hummingbird heart beating 1200 times a minute",
-    "What happens to your body if gravity suddenly doubles for ten seconds",
-    "What happens inside your head if you hold in a violent sneeze",
-    "What happens to your eardrums and skull when sleeping with loud earbuds",
-    "Why airplane windows have a tiny pinhole that keeps the cabin alive",
-    "What happens to your spine when you violently crack your own neck",
-    "What happens to your lungs if you accidentally inhale sparkling water",
-    "What happens inside your blood vessels when you get frostbite",
-    "What happens to your stomach if you swallow chewing gum every day",
-    "What happens to your eyes if you stare directly at a welding arc",
-    "What happens inside your skull during a sudden brain freeze",
-    "What happens to your muscles and heart during extreme hypothermia",
-    "What happens to your body if you do not sleep for eleven days",
-    "What happens inside your joints when you crack your knuckles daily",
-    "What actually killed Otzi the Iceman in the frozen Alps mystery",
-    "The 1986 balloon disaster that secretly paralyzed an entire city",
-    "Why deep sea divers suddenly hear metallic knocking under crushing pressure",
-    "The weird 1962 breathing trick that kept a trapped miner alive",
-    "How one tiny screw mistake locked a giant bank vault forever",
-    "Why your ears pop and hurt violently during a fast plane landing",
-    "What happens inside a deep sea diver's blood during rapid ascent",
-    "What happens to your heart when you jump into freezing ice water",
+STOP = {"what", "happens", "inside", "your", "body", "with", "when", "that", "this", "from", "into", "they", "would", "could", "have", "during", "while"}
+CATS = [
+    ("EVERYDAY_BODY_PANIC", "Everyday dangerous habit or bodily accident (e.g. holding a violent sneeze, popping a danger-triangle pimple, sleeping with loud earbuds, inhaling sparkling water)"),
+    ("EXTREME_HYPOTHETICAL", "Extreme 'What If' anatomical or physics twist on the human body (e.g. hummingbird heart at 1200 BPM, doubling gravity for 10 seconds, zero-sound anechoic dark room)"),
+    ("SURVIVAL_MECHANICS", "Surprising physics/engineering survival mechanism (e.g. airplane window pinhole pressure, trapped in sinking car door pressure, rapid deep-sea ascent bubbles)"),
+    ("FORENSIC_MYSTERY", "Real bizarre forensic, medical, or historical survival case naming the exact incident (e.g. Otzi the Iceman, Phineas Gage iron rod, 1986 balloon disaster, 1962 trapped miner)"),
 ]
 
 def sh(c, env=None, quiet=False):
@@ -46,21 +29,46 @@ def clean_txt(t):
     t = re.sub(r"\band that is why\b", "which triggers", t, flags=re.I)
     return re.sub(r"\s+", " ", LEAK_RE.sub("", t)).strip()
 
+def sig_words(s):
+    return {w for w in re.findall(r"[a-z]{4,}", str(s).lower()) if w not in STOP}
+
+def is_duplicate(cand, used_list):
+    cw = sig_words(cand)
+    return any(cand.lower() == u.lower() or len(cw & sig_words(u)) >= 2 for u in used_list)
+
+def ollama_json(prompt, temp=0.7):
+    body = json.dumps({"model": "qwen2.5:14b", "prompt": prompt, "stream": False, "format": "json", "options": {"temperature": temp}}).encode()
+    raw = json.loads(urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:11434/api/generate", data=body, headers={"Content-Type": "application/json"}), timeout=180).read())["response"]
+    return json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
+
 def load_input_json(name):
     for p in glob.glob(f"/kaggle/input/**/{name}", recursive=True):
         try: return json.load(open(p, encoding="utf-8"))
         except Exception: pass
     return None
 
-def pick_topic():
+def invent_topic():
     ph = load_input_json("posted_history.json")
-    used = {str(x.get("topic") if isinstance(x, dict) else x).lower() for x in (ph.get("topics", []) if isinstance(ph, dict) else (ph or []))}
-    tr = load_input_json("trending_topic.json")
-    t_str = str((tr or {}).get("topic") or "").strip()
-    if t_str and t_str.lower() not in used and re.search(r"\b(what if|what happens|why do|why does|inside your|if you)\b", t_str, re.I) and not re.search(r"20[12]\d|study|breakthrough|discovery", t_str, re.I):
-        return t_str
-    fresh = [t for t in TOPICS if t.lower() not in used]
-    return random.choice(fresh or TOPICS)
+    used = [str(x.get("topic") if isinstance(x, dict) else x).strip() for x in (ph.get("topics", []) if isinstance(ph, dict) else (ph or [])) if x]
+    cat, rule = random.choice(CATS)
+    avoid = "; ".join(used[-35:]) or "none"
+    tp_prompt = (
+        f"Return JSON with key 'topic'. Category: {cat} ({rule}). "
+        "Invent ONE fresh, ultra-viral Zack D Films / ANATOMATRIX YouTube Shorts topic (max 13 words). "
+        "Rules: Must start with 'What happens', 'What if', 'Why', 'How', or a named real incident ('The 19xx ...'). "
+        "Must name a concrete body part, object, or real event. NO vague clickbait, NO 'scientists discovered'. "
+        f"DO NOT repeat or overlap with these already used topics: {avoid}."
+    )
+    best = ""
+    for k in range(6):
+        try:
+            cand = clean_txt(ollama_json(tp_prompt, min(1.05, 0.88 + 0.03 * k)).get("topic", "")).rstrip(".")
+            if 5 <= len(cand.split()) <= 16 and not BAD_T_RE.search(cand) and not is_duplicate(cand, used):
+                best = cand
+                if GOOD_T_RE.search(cand): print(f"Invented [{cat}]: {cand}"); return cat, cand
+        except Exception as e: print(f"Topic gen err {k}: {e}")
+    if best: print(f"Invented [{cat}]: {best}"); return cat, best
+    raise RuntimeError("Topic generation failed")
 
 def load_s34():
     urls = [f"https://raw.githubusercontent.com/{REPO}/main/kaggle_render/render_stage34.py?t={int(time.time())}", f"https://api.github.com/repos/{REPO}/contents/kaggle_render/render_stage34.py"]
@@ -89,12 +97,12 @@ def stage1_script():
             if urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=2).status == 200: break
         except Exception: time.sleep(1)
     sh(["ollama", "pull", "qwen2.5:14b"], env=env, quiet=True)
-    topic = pick_topic()
+    cat, topic = invent_topic()
     prompt = (
-        f"Return JSON keys: topic, title, hook, description, pinned_comment, tags, script, visual_prompts. Topic: {topic}. "
+        f"Return JSON keys: topic, title, hook, description, pinned_comment, tags, script, visual_prompts. Category: {cat}. Topic: {topic}. "
         "Style: Zack D Films 3D medical/physics YouTube Short in 2nd-person ('you/your'). "
         "script: 82 to 95 words across 5 to 6 sentences, NO speaker labels, NO vague/poetic fluff, NO date teasers like 'You are in 2013'. "
-        "Sentence 1 (first 3s): MUST open with a direct 'What happens' / 'What if' question or concrete scientific fact naming the exact mechanism. "
+        "Sentence 1 (first 3s): MUST open with a direct 'What happens' / 'What if' question or concrete fact naming the exact mechanism. "
         "Sentences 2-5: explain ONLY that single mechanism step-by-step inside the body (mention exact organs: heart, blood cells, veins, lungs, stomach, brain, eardrum, or bones). "
         "Last sentence: shocking consequence ending with a grammatical loop-bridge phrase (like 'right before the pressure') flowing smoothly back into Sentence 1. "
         "hook: 3-5 uppercase words. title: clean punchy line under 52 chars, NO #Shorts. "
@@ -103,10 +111,7 @@ def stage1_script():
     )
     best = None
     for k in range(4):
-        body = json.dumps({"model": "qwen2.5:14b", "prompt": prompt, "stream": False, "format": "json", "options": {"temperature": 0.65}}).encode()
-        try:
-            raw = json.loads(urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:11434/api/generate", data=body, headers={"Content-Type": "application/json"}), timeout=180).read())["response"]
-            cand = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
+        try: cand = ollama_json(prompt, 0.65)
         except Exception as e: print(f"S1 err {k}: {e}"); continue
         scr = clean_txt(cand.get("script", ""))
         if VAGUE_RE.search(scr): print(f"S1 vague skip {k}: {scr[:45]}"); continue
@@ -127,7 +132,7 @@ def stage1_script():
         best["script"] = cut[:p + 1] if p > 220 else cut.rstrip(".") + "."
     vp, angs = best["visual_prompts"][:12], ["medium close-up showing ", "translucent anatomical cutaway showing ", "macro medical view capturing ", "tense adult reaction as "]
     while len(vp) < 12: vp.append(angs[len(vp) % 4] + vp[len(vp) % len(vp)])
-    best["visual_prompts"] = vp
+    best["visual_prompts"] = vp; best["category"] = cat
     best["topic"] = clean_txt(best.get("topic") or topic)[:80]
     best["title"] = re.sub(r"[#]+", "", clean_txt(best.get("title") or topic)).strip()[:55] or topic[:55]
     best["description"] = clean_txt(best.get("description") or topic)[:180] or topic
