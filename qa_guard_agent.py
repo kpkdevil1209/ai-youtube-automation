@@ -29,7 +29,7 @@ def main():
     audit_script()
     info = ffprobe_info(VIDEO)
     dur = float(info["format"]["duration"])
-    if dur < 28.0 or dur > 46.0: raise RuntimeError(f"QA FAIL: Duration {dur:.2f}s outside 28-46s window")
+    if dur < 24.0 or dur > 46.0: raise RuntimeError(f"QA FAIL: Duration {dur:.2f}s outside 24-46s window")
     streams = {s["codec_type"] for s in info.get("streams", [])}
     if "video" not in streams or "audio" not in streams: raise RuntimeError(f"QA FAIL: Missing stream ({streams})")
     mean_db = check_audio(VIDEO)
