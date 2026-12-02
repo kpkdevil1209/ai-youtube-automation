@@ -12,20 +12,17 @@ def load_creds():
     raw = os.environ.get("YOUTUBE_TOKEN_PICKLE", "").strip()
     creds = None
     if raw:
-        if raw.startswith("{"):
-            creds = Credentials.from_authorized_user_info(json.loads(raw))
+        if raw.startswith("{"): creds = Credentials.from_authorized_user_info(json.loads(raw))
         else:
-            s = re.sub(r"\s+", "", raw)
-            s += "=" * (-len(s) % 4)
+            s = re.sub(r"\s+", "", raw); s += "=" * (-len(s) % 4)
             try: data = base64.b64decode(s)
             except Exception: data = base64.urlsafe_b64decode(s)
             creds = Credentials.from_authorized_user_info(json.loads(data)) if data.lstrip().startswith(b"{") else pickle.loads(data)
-    elif P("token.pickle").exists():
-        creds = pickle.loads(P("token.pickle").read_bytes())
+    elif P("token.pickle").exists(): creds = pickle.loads(P("token.pickle").read_bytes())
     if not creds: raise RuntimeError("Missing YOUTUBE_TOKEN_PICKLE")
     if not creds.valid:
         if creds.expired and creds.refresh_token: creds.refresh(Request())
-        else: raise RuntimeError("YouTube token invalid/expired and cannot refresh")
+        else: raise RuntimeError("YouTube token expired and cannot refresh")
     return creds
 
 def load_json(path, default):
@@ -47,27 +44,20 @@ def update_state(vid, title, topic, comment_txt):
 
 def main():
     vid_path = "final_output.mp4" if P("final_output.mp4").exists() else "final_video.mp4"
-    if not P(vid_path).exists(): raise RuntimeError("No final video found for upload")
-    sc = load_json("current_script.json", {})
-    tr = load_json("trending_topic.json", {})
+    if not P(vid_path).exists(): raise RuntimeError("No final video found")
+    sc, tr = load_json("current_script.json", {}), load_json("trending_topic.json", {})
     topic = str(sc.get("topic") or tr.get("topic") or "Unexplained Science Mystery").strip()
-    raw_title = re.sub(r"[\r\n#]+", " ", str(sc.get("title") or topic)).strip()
-    title = raw_title[:62].strip()
-    if "#short" not in title.lower(): title = f"{title} #Shorts"
-    title = title[:95]
+    raw_title = re.sub(r"#\S*|[\r\n]+", " ", str(sc.get("title") or topic))
+    title = re.sub(r"\s+", " ", raw_title).strip()[:90] or topic[:90]
     raw_tags = [re.sub(r"[^a-zA-Z0-9 ]", "", str(t)).strip().lower() for t in (sc.get("tags") or []) if t]
-    tags = list(dict.fromkeys([t for t in raw_tags + ["shorts", "science", "facts", "3d animation", "did you know"] if t]))[:15]
+    tags = list(dict.fromkeys([t for t in raw_tags + ["shorts", "science", "anatomy", "3d animation", "what if"] if t]))[:15]
     desc_base = str(sc.get("description") or topic).strip()
-    loop_q = str(sc.get("pinned_comment") or "Watch the first 2 seconds again closely.").strip()
+    loop_q = str(sc.get("pinned_comment") or "Watch the loop at the end again carefully.").strip()
     htags = " ".join(f"#{t.replace(' ', '')}" for t in tags[:4] if t != "shorts")
     desc = f"{desc_base}\n\n{loop_q}\n\n#Shorts {htags}".strip()[:4800]
     yt = build("youtube", "v3", credentials=load_creds())
-    body = {
-        "snippet": {"title": title, "description": desc, "tags": tags, "categoryId": "27", "defaultLanguage": "en", "defaultAudioLanguage": "en"},
-        "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False, "containsSyntheticMedia": True},
-    }
-    media = MediaFileUpload(vid_path, mimetype="video/mp4", chunksize=1024 * 1024, resumable=True)
-    req = yt.videos().insert(part="snippet,status", body=body, media_body=media)
+    body = {"snippet": {"title": title, "description": desc, "tags": tags, "categoryId": "27", "defaultLanguage": "en", "defaultAudioLanguage": "en"}, "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False, "containsSyntheticMedia": True}}
+    req = yt.videos().insert(part="snippet,status", body=body, media_body=MediaFileUpload(vid_path, mimetype="video/mp4", chunksize=1024 * 1024, resumable=True))
     resp = None
     for tries in range(5):
         try:
@@ -78,13 +68,11 @@ def main():
         except Exception as e:
             if tries == 4: raise
             print(f"[UPLOAD RETRY {tries+1}] {e}"); time.sleep(4 * (tries + 1))
-    vid = resp["id"]
-    print(f"[UPLOAD SUCCESS] https://youtube.com/shorts/{vid} | {title}")
+    vid = resp["id"]; print(f"[UPLOAD PRIVATE SUCCESS] https://youtube.com/shorts/{vid} | {title}")
     try:
         yt.commentThreads().insert(part="snippet", body={"snippet": {"videoId": vid, "topLevelComment": {"snippet": {"textOriginal": loop_q}}}}).execute()
-        print("[COMMENT] Top engagement comment posted")
-    except Exception as e:
-        print(f"[COMMENT WARN] Skipped (check OAuth scope): {e}")
+        print("[COMMENT] Posted")
+    except Exception as e: print(f"[COMMENT WARN] {e}")
     update_state(vid, title, topic, loop_q)
 
 if __name__ == "__main__":
