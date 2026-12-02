@@ -3,20 +3,33 @@ import os, re, gc, glob, json, time, shutil, random, subprocess, urllib.request
 OUT, REPO = "/kaggle/working", "kpkdevil1209/ai-youtube-automation"
 LEAK_RE = re.compile(r"(under\s*\d+\s*chars?|characters?|file\s*#?\d*|icy\s*cola|and\s+that\s+is\s+why|#shorts?|title:)", re.I)
 SPK_RE = re.compile(r"(?im)(?:^\s*[mf]\s*:|(?:^|\s)(?:[smf]\d+|speaker\s*\d*|narrator|host|voiceover|vo)\s*:)\s*|\[[^\]]*\]|\([^)]*\)|[*_#]")
+VAGUE_RE = re.compile(r"^(?:you'?re in|imagine|picture this|in (?:19|20)\d\d|scientists|researchers|did you know|have you ever)", re.I)
 PHYS_RE = re.compile(r"\b(push|pull|tear|puls|swell|crush|burst|flow|vibrat|snap|flood|collaps|squeez|expand|glow|crack|rip|pump|tighten|shak)\w*\b", re.I)
 TOPICS = [
-    ("EXTREME_HYPOTHETICAL", "What happens inside your body if you swallow tiny neodymium magnets"),
-    ("EXTREME_HYPOTHETICAL", "What happens to your brain inside a zero-sound dark room"),
-    ("EXTREME_HYPOTHETICAL", "What if humans had a hummingbird heart beating 1200 times a minute"),
-    ("EXTREME_HYPOTHETICAL", "What happens to your body if gravity suddenly doubles for ten seconds"),
-    ("EVERYDAY_DANGER", "What happens inside your head if you hold in a violent sneeze"),
-    ("EVERYDAY_DANGER", "What happens to your eardrums and skull when sleeping with loud earbuds"),
-    ("EVERYDAY_DANGER", "Why airplane windows have a tiny pinhole that keeps the cabin alive"),
-    ("EVERYDAY_DANGER", "What happens to your spine when you violently crack your own neck"),
-    ("FORENSIC_CASE", "What actually killed Otzi the Iceman in the frozen Alps mystery"),
-    ("FORENSIC_CASE", "The 1986 balloon disaster that secretly paralyzed an entire city"),
-    ("FORENSIC_CASE", "The weird 1962 breathing trick that kept a trapped miner alive"),
-    ("FORENSIC_CASE", "How one tiny screw mistake locked a giant bank vault forever"),
+    "What happens inside your body if you swallow tiny neodymium magnets",
+    "What happens to your brain inside a zero-sound dark room",
+    "What if humans had a hummingbird heart beating 1200 times a minute",
+    "What happens to your body if gravity suddenly doubles for ten seconds",
+    "What happens inside your head if you hold in a violent sneeze",
+    "What happens to your eardrums and skull when sleeping with loud earbuds",
+    "Why airplane windows have a tiny pinhole that keeps the cabin alive",
+    "What happens to your spine when you violently crack your own neck",
+    "What happens to your lungs if you accidentally inhale sparkling water",
+    "What happens inside your blood vessels when you get frostbite",
+    "What happens to your stomach if you swallow chewing gum every day",
+    "What happens to your eyes if you stare directly at a welding arc",
+    "What happens inside your skull during a sudden brain freeze",
+    "What happens to your muscles and heart during extreme hypothermia",
+    "What happens to your body if you do not sleep for eleven days",
+    "What happens inside your joints when you crack your knuckles daily",
+    "What actually killed Otzi the Iceman in the frozen Alps mystery",
+    "The 1986 balloon disaster that secretly paralyzed an entire city",
+    "Why deep sea divers suddenly hear metallic knocking under crushing pressure",
+    "The weird 1962 breathing trick that kept a trapped miner alive",
+    "How one tiny screw mistake locked a giant bank vault forever",
+    "Why your ears pop and hurt violently during a fast plane landing",
+    "What happens inside a deep sea diver's blood during rapid ascent",
+    "What happens to your heart when you jump into freezing ice water",
 ]
 
 def sh(c, env=None, quiet=False):
@@ -43,9 +56,10 @@ def pick_topic():
     ph = load_input_json("posted_history.json")
     used = {str(x.get("topic") if isinstance(x, dict) else x).lower() for x in (ph.get("topics", []) if isinstance(ph, dict) else (ph or []))}
     tr = load_input_json("trending_topic.json")
-    if isinstance(tr, dict) and tr.get("topic") and str(tr["topic"]).lower() not in used and len(str(tr["topic"])) > 14:
-        return str(tr.get("category") or "VIRAL"), str(tr["topic"]).strip()
-    fresh = [t for t in TOPICS if t[1].lower() not in used]
+    t_str = str((tr or {}).get("topic") or "").strip()
+    if t_str and t_str.lower() not in used and re.search(r"\b(what if|what happens|why do|why does|inside your|if you)\b", t_str, re.I) and not re.search(r"20[12]\d|study|breakthrough|discovery", t_str, re.I):
+        return t_str
+    fresh = [t for t in TOPICS if t.lower() not in used]
     return random.choice(fresh or TOPICS)
 
 def load_s34():
@@ -75,47 +89,49 @@ def stage1_script():
             if urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=2).status == 200: break
         except Exception: time.sleep(1)
     sh(["ollama", "pull", "qwen2.5:14b"], env=env, quiet=True)
-    cat, topic = pick_topic()
+    topic = pick_topic()
     prompt = (
-        f"Return JSON keys: topic, title, hook, description, pinned_comment, tags, script, visual_prompts. Category: {cat}. Topic: {topic}. "
+        f"Return JSON keys: topic, title, hook, description, pinned_comment, tags, script, visual_prompts. Topic: {topic}. "
         "Style: Zack D Films 3D medical/physics YouTube Short in 2nd-person ('you/your'). "
-        "script: 80 to 92 words across 5 to 6 sentences, NO speaker labels (no S1:, Narrator:), NO 'Did you know'. "
-        "Act 1 (Sentence 1): 0-second in-media-res hook starting directly in action. "
-        "Act 2 (Sentences 2-4): step-by-step internal anatomical/physical failure mentioning exact organs/cells (e.g. heart, blood cells, veins, neurons, lungs, eardrum). "
-        "Act 3 (Last sentence): brutal consequence ending cleanly with a loop-bridge phrase (like 'right before the pressure') flowing back into Sentence 1. "
-        "hook: 3-5 uppercase words. title: clean punchy line under 52 chars, NO #Shorts or hashtags. "
-        "description: 1 short hook sentence, no hashtags. pinned_comment: 1 curiosity question. tags: 5 lowercase strings. "
-        "visual_prompts: 12 3D prompts using 'Action Verb + Physical Consequence' (alternate exterior emotion shots and internal X-ray organ/cell cutaways)."
+        "script: 82 to 95 words across 5 to 6 sentences, NO speaker labels, NO vague/poetic fluff, NO date teasers like 'You are in 2013'. "
+        "Sentence 1 (first 3s): MUST open with a direct 'What happens' / 'What if' question or concrete scientific fact naming the exact mechanism. "
+        "Sentences 2-5: explain ONLY that single mechanism step-by-step inside the body (mention exact organs: heart, blood cells, veins, lungs, stomach, brain, eardrum, or bones). "
+        "Last sentence: shocking consequence ending with a grammatical loop-bridge phrase (like 'right before the pressure') flowing smoothly back into Sentence 1. "
+        "hook: 3-5 uppercase words. title: clean punchy line under 52 chars, NO #Shorts. "
+        "description: 1 short intriguing sentence, no hashtags. pinned_comment: 1 curiosity question. tags: 5 lowercase strings. "
+        "visual_prompts: 12 concrete 3D medical prompts showing ONLY the exact organ or adult human reaction being narrated."
     )
     best = None
-    for k in range(3):
-        body = json.dumps({"model": "qwen2.5:14b", "prompt": prompt, "stream": False, "format": "json", "options": {"temperature": 0.72}}).encode()
+    for k in range(4):
+        body = json.dumps({"model": "qwen2.5:14b", "prompt": prompt, "stream": False, "format": "json", "options": {"temperature": 0.65}}).encode()
         try:
             raw = json.loads(urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:11434/api/generate", data=body, headers={"Content-Type": "application/json"}), timeout=180).read())["response"]
             cand = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
         except Exception as e: print(f"S1 err {k}: {e}"); continue
-        cand["script"] = clean_txt(cand.get("script", ""))
+        scr = clean_txt(cand.get("script", ""))
+        if VAGUE_RE.search(scr): print(f"S1 vague skip {k}: {scr[:45]}"); continue
+        cand["script"] = scr
         vp = [clean_txt(x.get("prompt") or x.get("description") or x if isinstance(x, dict) else x) for x in (cand.get("visual_prompts") or []) if x]
         cand["visual_prompts"] = [x if PHYS_RE.search(x) else f"camera pushes forward as {x}, causing tissues and blood cells to pulse under rising pressure" for x in vp if x]
-        wc = len(cand["script"].split())
+        wc = len(scr.split())
         print(f"S1 try {k}: wc={wc} vp={len(cand['visual_prompts'])}")
         if wc >= 55 and len(cand["visual_prompts"]) >= 4:
             best = cand
-            if 75 <= wc <= 96 and len(cand["visual_prompts"]) >= 10: break
+            if 78 <= wc <= 98 and len(cand["visual_prompts"]) >= 10: break
     if not best: raise RuntimeError("Stage 1 failed")
-    if len(best["script"].split()) < 74:
+    if len(best["script"].split()) < 76:
         best["script"] += " Inside your chest, rising internal pressure squeezes blood cells through tiny veins until your heart spikes, triggering the exact moment where this cycle begins."
     wds = best["script"].split()
-    if len(wds) > 95:
-        cut = " ".join(wds[:95]); p = cut.rfind(".")
+    if len(wds) > 96:
+        cut = " ".join(wds[:96]); p = cut.rfind(".")
         best["script"] = cut[:p + 1] if p > 220 else cut.rstrip(".") + "."
-    vp, angs = best["visual_prompts"][:12], ["extreme close-up pushing in while ", "translucent X-ray cutaway showing ", "low-angle shaking shot as ", "macro zoom capturing "]
+    vp, angs = best["visual_prompts"][:12], ["medium close-up showing ", "translucent anatomical cutaway showing ", "macro medical view capturing ", "tense adult reaction as "]
     while len(vp) < 12: vp.append(angs[len(vp) % 4] + vp[len(vp) % len(vp)])
-    best["visual_prompts"] = vp; best["category"] = cat
+    best["visual_prompts"] = vp
     best["topic"] = clean_txt(best.get("topic") or topic)[:80]
     best["title"] = re.sub(r"[#]+", "", clean_txt(best.get("title") or topic)).strip()[:55] or topic[:55]
     best["description"] = clean_txt(best.get("description") or topic)[:180] or topic
-    best["pinned_comment"] = clean_txt(best.get("pinned_comment") or "Did you notice how the ending loops straight back to the first second?")[:140]
+    best["pinned_comment"] = clean_txt(best.get("pinned_comment") or "Notice how the ending loops straight into the first second?")[:140]
     best["hook"] = best["hook_banner"] = re.sub(r"[{}\r\n:]", "", clean_txt(best.get("hook") or "WAIT FOR THE END").upper())[:36]
     best["lines"] = [s.strip() for s in re.split(r"(?<=[.!?])\s+", best["script"]) if s.strip()]
     best["tags"] = best.get("tags") if isinstance(best.get("tags"), list) and best["tags"] else ["shorts", "science", "anatomy", "facts", "3d"]
@@ -157,7 +173,7 @@ def stage2_audio(sc):
         "    m = ChatterboxTTS.from_pretrained('cuda'); parts = []",
         "    for i, c in enumerate(chunks):",
         "        w = m.generate(c, exaggeration=0.52, cfg_weight=0.45).squeeze().cpu().numpy(); parts.append(w)",
-        "        p = 0.06 if i < len(chunks) - 1 else 0.0",
+        "        p = 0.05 if i < len(chunks) - 1 else 0.0",
         "        if p: parts.append(np.zeros(int(m.sr * p), dtype=np.float32))",
         "        durs.append(len(w) / m.sr + p)",
         "    sf.write('/tmp/voice_raw.wav', np.concatenate(parts), m.sr)",
@@ -168,10 +184,10 @@ def stage2_audio(sc):
         "json.dump({'chunks': chunks, 'durs': durs}, open('/tmp/cb_meta.json', 'w'))",
     ]
     open("/tmp/tts_txt.txt", "w").write(sc["script"]); open("/tmp/cb_run.py", "w").write("\n".join(cb_lines)); sh([py, "/tmp/cb_run.py"])
-    sh(["ffmpeg", "-y", "-i", "/tmp/voice_raw.wav", "-af", "silenceremove=start_periods=1:start_threshold=-42dB,areverse,silenceremove=start_periods=1:start_threshold=-42dB,areverse", "/tmp/voice_trim.wav"], quiet=True)
-    raw = dur_of("/tmp/voice_trim.wav"); tgt = max(32.5, min(41.0, raw)); spd = max(0.90, min(1.22, raw / tgt))
-    sh(["ffmpeg", "-y", "-i", "/tmp/voice_trim.wav", "-af", f"atempo={spd:.4f},apad=whole_dur={tgt:.3f}", "/tmp/voice.wav"], quiet=True)
-    dur, sp_dur = dur_of("/tmp/voice.wav"), raw / spd; print(f"Audio: raw={raw:.2f}s spd={sp_dur:.2f}s final={dur:.2f}s")
+    sh(["ffmpeg", "-y", "-i", "/tmp/voice_raw.wav", "-af", "silenceremove=start_periods=1:start_threshold=-40dB,areverse,silenceremove=start_periods=1:start_threshold=-40dB,areverse", "/tmp/voice_trim.wav"], quiet=True)
+    raw = dur_of("/tmp/voice_trim.wav"); tgt = max(29.0, min(41.5, raw)); spd = max(0.92, min(1.18, raw / tgt))
+    sh(["ffmpeg", "-y", "-i", "/tmp/voice_trim.wav", "-af", f"atempo={spd:.4f},apad=pad_dur=0.10", "/tmp/voice.wav"], quiet=True)
+    dur = dur_of("/tmp/voice.wav"); sp_dur = max(1.0, dur - 0.10); print(f"Audio: raw={raw:.2f}s speech={sp_dur:.2f}s final={dur:.2f}s")
     cm = json.load(open("/tmp/cb_meta.json")); chunks, durs = cm["chunks"], cm["durs"]; beats = []
     if durs and len(durs) == len(chunks) and sum(durs) > 0:
         cur_t, k = 0.0, sp_dur / sum(durs)
