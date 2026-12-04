@@ -1,4 +1,4 @@
-import os, re, gc, subprocess, torch
+import os, re, gc, glob, subprocess, torch
 from diffusers import StableDiffusionPipeline, AnimateDiffPipeline, MotionAdapter, EulerDiscreteScheduler
 from diffusers.utils import export_to_video
 from transformers import CLIPVisionModelWithProjection
@@ -14,10 +14,10 @@ ORGANS = [
     (r"blood|cell|vein|arter|vessel|clot", "microscopic 3D medical animation inside glowing human blood vessel, red blood cells rushing through pulsing artery"),
     (r"heart|beat|pulse|pump|chest|cardiac", "translucent human chest X-ray cutaway showing realistic 3D beating heart muscle pumping blood inside ribcage"),
     (r"brain|neuron|nerve|synap|skull|mind|hallucinat", "translucent human skull cutaway showing glowing 3D brain cortex and rapid electric neuron sparks"),
-    (r"ear|hear|sound|ring|drum|silent|ech|quiet", "macro 3D medical cutaway inside human ear canal showing vibrating eardrum and glowing cochlear hair cells"),
+    (r"ear|hear|sound|ring|drum|silent|ech|quiet|sneeze|sinus|nose|throat", "macro 3D medical cutaway inside human head and nasal-ear-throat canal showing high-pressure airwaves and vibrating eardrum"),
     (r"stomach|acid|gut|digest|nausea|swallow", "translucent abdomen cutaway showing glowing 3D stomach churning digestive acid and contracting walls"),
-    (r"lung|breath|air|oxygen|chok|suffocat", "translucent torso X-ray cutaway showing twin 3D lungs expanding and collapsing rapidly inside ribcage"),
-    (r"bone|joint|shoulder|knee|neck|crack|dislocat|fractur", "translucent 3D skeletal cutaway showing bones and joint ligaments snapping and shifting under pressure"),
+    (r"lung|breath|air|oxygen|chok|suffocat|diaphragm", "translucent torso X-ray cutaway showing twin 3D lungs expanding violently under high air pressure inside ribcage"),
+    (r"bone|joint|shoulder|knee|neck|crack|dislocat|fractur|rib", "translucent 3D skeletal cutaway showing bones and joint ligaments snapping and shifting under pressure"),
     (r"eye|pupil|retina|vision|blind|blink", "macro 3D medical cutaway inside human eyeball showing iris constricting and optic nerve glowing"),
     (r"skin|sweat|pore|burn|cold|freez|frost", "microscopic 3D cutaway of human skin layers showing sweat glands and capillaries constricting"),
 ]
@@ -26,7 +26,7 @@ def _mood(t):
     s = t.lower()
     if any(k in s for k in ("panic", "terrify", "kill", "die", "stop", "fail", "burst", "ruptur", "explod")):
         return "panicked wide-eyed terrified face, sweating forehead, open gasp"
-    if any(k in s for k in ("pain", "ache", "burn", "tear", "snap", "crack", "hurt", "cramp")):
+    if any(k in s for k in ("pain", "ache", "burn", "tear", "snap", "crack", "hurt", "cramp", "pressure")):
         return "painful grimacing face, clenched jaw, sweating temples, tense neck"
     if any(k in s for k in ("shock", "sudden", "weird", "strange", "dizzy", "ring", "spiral")):
         return "shocked frowning face, raised eyebrows, tense worried stare"
@@ -34,26 +34,32 @@ def _mood(t):
         return "exhausted pale face, drooping eyelids, strained breathing"
     return "serious focused neutral face, calm closed mouth"
 
-def _p(t, i, force_int=False):
-    org = next((v for pat, v in ORGANS if re.search(pat, t.lower())), "")
+def _p(sp, vp, i, force_int=False):
+    comb = f"{sp} {vp}"
+    org = next((v for pat, v in ORGANS if re.search(pat, comb.lower())), "")
     if org or force_int:
-        v = org or f"translucent human body X-ray cutaway showing internal glowing organs reacting violently to {t[:65]}"
+        v = org or f"translucent human body X-ray cutaway showing internal glowing organs reacting to {vp[:65]}"
         return f"{v}, {STYLE}", True
-    act = re.sub(r"[^a-zA-Z0-9 ,.-]", "", t)[:80]
-    return f"{CHAR}, {_mood(t)}, {ANGLES[i % len(ANGLES)]}, physically reacting to {act}, {STYLE}", False
+    act = re.sub(r"[^a-zA-Z0-9 ,.-]", "", vp or sp)[:80]
+    return f"{CHAR}, {_mood(comb)}, {ANGLES[i % len(ANGLES)]}, {act}, {STYLE}", False
 
 def _clr():
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
-def stage3_render(beats, hs=(1, 4, 8), *args, **kwargs):
+def stage3_render(s, m=None, *args, **kwargs):
     os.makedirs("/tmp/clips", exist_ok=True)
-    tx = [(b["text"] if isinstance(b, dict) else str(b)) for b in beats[:12]]
-    while len(tx) < 12:
-        tx.append(tx[-1] if tx else "human body reacting internally")
-    hs_set = set(hs or [])
-    prms = [_p(tx[i], i, i in hs_set) for i in range(12)]
+    sd = s if isinstance(s, dict) else {"visual_prompts": s}
+    md = m if isinstance(m, dict) else {}
+    print("S3 keys:", list(sd.keys()), list(md.keys()))
+    vps = list(sd.get("visual_prompts") or sd.get("prompts") or sd.get("beats") or [])[:12]
+    words = re.sub(r"\b(S\d+|Narrator|[MF]):", "", str(sd.get("script", ""))).split()
+    step = max(1, len(words) // 12)
+    while len(vps) < 12:
+        vps.append(vps[-1] if vps else "human body reacting internally")
+    hs = set(sd.get("hero_shots") or sd.get("hs") or md.get("hs") or [1, 4, 8])
+    prms = [_p(" ".join(words[i * step:(i + 1) * step]), str(vps[i]), i, i in hs) for i in range(12)]
     clips = [f"/tmp/clips/c{i}.mp4" for i in range(12)]
 
     sp = StableDiffusionPipeline.from_pretrained(BASE, torch_dtype=torch.float16, safety_checker=None, requires_safety_checker=False).to("cuda")
@@ -61,18 +67,17 @@ def stage3_render(beats, hs=(1, 4, 8), *args, **kwargs):
     ref.save("/tmp/char_ref.png")
     del sp; _clr()
 
-    if hs_set:
-        try:
-            from diffusers import WanPipeline
-            wp = WanPipeline.from_pretrained("Wan-AI/Wan2.1-T2V-1.3B-Diffusers", torch_dtype=torch.float16)
-            wp.enable_model_cpu_offload(); wp.enable_vae_slicing()
-            for i in sorted(hs_set):
-                if i < 12 and prms[i][1]:
-                    fr = wp(prompt=prms[i][0], negative_prompt=NEG, height=480, width=480, num_frames=25, num_inference_steps=12, guidance_scale=5.0).frames[0]
-                    export_to_video(fr, clips[i], fps=12)
-            del wp; _clr()
-        except Exception as e:
-            print("Wan fallback:", e); _clr()
+    try:
+        from diffusers import WanPipeline
+        wp = WanPipeline.from_pretrained("Wan-AI/Wan2.1-T2V-1.3B-Diffusers", torch_dtype=torch.float16)
+        wp.enable_model_cpu_offload(); wp.enable_vae_slicing()
+        for i in sorted(hs):
+            if i < 12 and prms[i][1]:
+                fr = wp(prompt=prms[i][0], negative_prompt=NEG, height=480, width=480, num_frames=25, num_inference_steps=12, guidance_scale=5.0).frames[0]
+                export_to_video(fr, clips[i], fps=12)
+        del wp; _clr()
+    except Exception as e:
+        print("Wan fallback:", e); _clr()
 
     enc = CLIPVisionModelWithProjection.from_pretrained("h94/IP-Adapter", subfolder="models/image_encoder", torch_dtype=torch.float16)
     ad = MotionAdapter().to("cuda", torch.float16)
@@ -90,33 +95,45 @@ def stage3_render(beats, hs=(1, 4, 8), *args, **kwargs):
     del pipe, enc, ad; _clr()
     return clips
 
-def _ts(s):
-    return f"{int(s//3600)}:{int((s%3600)//60):02d}:{s%60:05.2f}"
+def _ts(x):
+    return f"{int(x//3600)}:{int((x%3600)//60):02d}:{x%60:05.2f}"
 
-def _ass(beats, chunks, D):
+def _ass(sd, md, D):
     hdr = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: Cap,DejaVu Sans,74,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,5,3,2,50,50,290,1\n\n[Events]\nFormat: Layer,Start,End,Style,Text\n"
+    raw = next((v for v in md.values() if isinstance(v, list) and v), None) if isinstance(md, dict) else None
     rows = []
-    if chunks:
-        for c in chunks:
-            t0, t1, txt = (c["start"], c["end"], c["text"]) if isinstance(c, dict) else (c[1], c[2], c[0]) if isinstance(c[0], str) else (c[0], c[1], c[2])
-            rows.append((float(t0), float(t1), str(txt).strip()))
+    if raw:
+        t = 0.0
+        for c in raw:
+            if isinstance(c, dict):
+                txt = str(c.get("text") or c.get("t") or "")
+                t0 = float(c.get("start", c.get("s", t))); t1 = float(c.get("end", c.get("e", t0 + float(c.get("dur", D / len(raw))))))
+            elif isinstance(c, (list, tuple)) and len(c) >= 3:
+                t0, t1, txt = (c[1], c[2], c[0]) if isinstance(c[0], str) else (c[0], c[1], c[2])
+            else:
+                txt, t0, t1 = str(c), t, t + D / len(raw)
+            t = float(t1); rows.append((float(t0), float(t1), txt.strip()))
     else:
-        step = D / max(len(beats), 1)
-        rows = [(i * step, (i + 1) * step, str(b).strip()) for i, b in enumerate(beats) if str(b).strip()]
+        w = re.sub(r"\b(S\d+|Narrator|[MF]):", "", str(sd.get("script", ""))).split()
+        segs = [" ".join(w[i:i + 6]) for i in range(0, len(w), 6)] or ["Silent Signal"]
+        st = D / len(segs)
+        rows = [(i * st, (i + 1) * st, g) for i, g in enumerate(segs)]
     lines = []
     for t0, t1, txt in rows:
-        words = re.sub(r"[{}\n]", " ", txt).split()
-        styled = " ".join((f"{{\\c&H00FFFF00&}}{w}{{\\c&H00FFFFFF&}}" if re.search(r"\d|heart|blood|brain|lung|ear|bone", w, re.I) else f"{{\\c&H0000FFFF&}}{w}{{\\c&H00FFFFFF&}}" if len(w) > 6 else w) for w in words[:10])
-        lines.append(f"Dialogue: 0,{_ts(max(0,t0))},{_ts(min(D,t1))},Cap,{styled}")
+        ws = re.sub(r"[{}\n]", " ", txt).split()
+        st_txt = " ".join((f"{{\\c&H00FFFF00&}}{w}{{\\c&H00FFFFFF&}}" if re.search(r"\d|heart|blood|brain|lung|ear|bone|sneeze", w, re.I) else f"{{\\c&H0000FFFF&}}{w}{{\\c&H00FFFFFF&}}" if len(w) > 6 else w) for w in ws[:10])
+        lines.append(f"Dialogue: 0,{_ts(max(0,t0))},{_ts(min(D,t1))},Cap,{st_txt}")
     open("/tmp/cap.ass", "w").write(hdr + "\n".join(lines) + "\n")
 
-def stage4_assemble(clips, *args, **kwargs):
-    wav = kwargs.get("wav") or kwargs.get("aud_path") or next((a for a in args if isinstance(a, str) and a.endswith(".wav")), "/tmp/voice.wav")
-    out = kwargs.get("out") or kwargs.get("out_path") or next((a for a in args if isinstance(a, str) and a.endswith(".mp4")), "/kaggle/working/final_short.mp4" if os.path.isdir("/kaggle/working") else "final_short.mp4")
-    D = float(kwargs.get("aud_dur") or kwargs.get("dur") or next((a for a in args if isinstance(a, (int, float))), 0) or subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nk=1:nw=1", wav]).decode().strip())
-    beats = kwargs.get("beats") or next((a for a in args if isinstance(a, list) and a and isinstance(a[0], str)), [])
-    chunks = kwargs.get("chunks") or next((a for a in args if isinstance(a, list) and a and not isinstance(a[0], str)), None)
-    _ass(beats, chunks, D)
+def stage4_assemble(s, m=None, *args, **kwargs):
+    sd = s if isinstance(s, dict) else {}
+    md = m if isinstance(m, dict) else {}
+    wavs = [v for v in md.values() if isinstance(v, str) and v.endswith(".wav") and os.path.exists(v)]
+    wav = wavs[0] if wavs else max(glob.glob("/tmp/*.wav") + glob.glob("*.wav"), key=os.path.getmtime)
+    out = md.get("out") or sd.get("out") or ("/kaggle/working/final_short.mp4" if os.path.isdir("/kaggle/working") else "final_short.mp4")
+    D = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nk=1:nw=1", wav]).decode().strip())
+    clips = [f"/tmp/clips/c{i}.mp4" for i in range(12)]
+    _ass(sd, md, D)
     cd = D / 12.0
     fc = []
     for i in range(12):
@@ -137,7 +154,7 @@ def stage4_assemble(clips, *args, **kwargs):
         fc.append(f"anoisesrc=c=pink:a=0.28:d=0.16:r=44100,bandpass=f=900:width_type=h:width=600,afade=t=out:d=0.16,adelay={max(1,int(i*cd*1000))}:all=1,apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[w{i}]")
     fc.append("".join(st) + f"amix=inputs={len(st)}:duration=first:normalize=0[sfx];[va][sfx]amix=inputs=2:duration=first:normalize=0,acompressor=threshold=0.126:ratio=3:attack=5:release=100,loudnorm=I=-16:TP=-1.5,aformat=channel_layouts=stereo[aout]")
     open("/tmp/fc.txt", "w").write(";\n".join(fc))
-    cmd = ["ffmpeg", "-y"] + sum([["-i", c] for c in clips[:12]], []) + ["-i", wav, "-filter_complex_script", "/tmp/fc.txt", "-map", "[vout]", "-map", "[aout]", "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-shortest", out]
+    cmd = ["ffmpeg", "-y"] + sum([["-i", c] for c in clips], []) + ["-i", wav, "-filter_complex_script", "/tmp/fc.txt", "-map", "[vout]", "-map", "[aout]", "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-shortest", out]
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
         print(res.stderr[-800:]); raise RuntimeError("Stage 4 failed")
