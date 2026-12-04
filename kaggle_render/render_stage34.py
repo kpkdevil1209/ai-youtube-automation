@@ -1,4 +1,4 @@
-import os, re, gc, glob, subprocess, torch
+import os, re, gc, glob, shutil, subprocess, torch
 from diffusers import StableDiffusionPipeline, AnimateDiffPipeline, MotionAdapter, EulerDiscreteScheduler
 from diffusers.utils import export_to_video
 from transformers import CLIPVisionModelWithProjection
@@ -48,13 +48,20 @@ def _clr():
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
+def _opt(p):
+    if hasattr(p, "enable_vae_slicing"): p.enable_vae_slicing()
+    elif hasattr(getattr(p, "vae", None), "enable_slicing"): p.vae.enable_slicing()
+    if hasattr(p, "enable_vae_tiling"): p.enable_vae_tiling()
+    elif hasattr(getattr(p, "vae", None), "enable_tiling"): p.vae.enable_tiling()
+
 def stage3_render(s, m=None, *args, **kwargs):
     os.makedirs("/tmp/clips", exist_ok=True)
     sd = s if isinstance(s, dict) else {"visual_prompts": s}
     md = m if isinstance(m, dict) else {}
-    print("S3 keys:", list(sd.keys()), list(md.keys()))
     vps = list(sd.get("visual_prompts") or sd.get("prompts") or sd.get("beats") or [])[:12]
-    words = re.sub(r"\b(S\d+|Narrator|[MF]):", "", str(sd.get("script", ""))).split()
+    sc_raw = sd.get("script", "")
+    sc_txt = " ".join(sc_raw) if isinstance(sc_raw, list) else str(sc_raw)
+    words = re.sub(r"\b(S\d+|Narrator|[MF]):", "", sc_txt).split()
     step = max(1, len(words) // 12)
     while len(vps) < 12:
         vps.append(vps[-1] if vps else "human body reacting internally")
@@ -67,25 +74,31 @@ def stage3_render(s, m=None, *args, **kwargs):
     ref.save("/tmp/char_ref.png")
     del sp; _clr()
 
+    wp = None
     try:
-        from diffusers import WanPipeline
-        wp = WanPipeline.from_pretrained("Wan-AI/Wan2.1-T2V-1.3B-Diffusers", torch_dtype=torch.float16)
-        wp.enable_model_cpu_offload(); wp.enable_vae_slicing()
+        from diffusers import WanPipeline, AutoencoderKLWan
+        w_vae = AutoencoderKLWan.from_pretrained("Wan-AI/Wan2.1-T2V-1.3B-Diffusers", subfolder="vae", torch_dtype=torch.float32)
+        wp = WanPipeline.from_pretrained("Wan-AI/Wan2.1-T2V-1.3B-Diffusers", vae=w_vae, torch_dtype=torch.float16)
+        _opt(wp); wp.enable_model_cpu_offload()
         for i in sorted(hs):
             if i < 12 and prms[i][1]:
                 fr = wp(prompt=prms[i][0], negative_prompt=NEG, height=480, width=480, num_frames=25, num_inference_steps=12, guidance_scale=5.0).frames[0]
                 export_to_video(fr, clips[i], fps=12)
-        del wp; _clr()
     except Exception as e:
-        print("Wan fallback:", e); _clr()
+        print("Wan fallback:", e)
+    finally:
+        if wp is not None: del wp
+        _clr()
 
     enc = CLIPVisionModelWithProjection.from_pretrained("h94/IP-Adapter", subfolder="models/image_encoder", torch_dtype=torch.float16)
-    ad = MotionAdapter().to("cuda", torch.float16)
-    ad.load_state_dict(load_file(hf_hub_download("ByteDance/AnimateDiff-Lightning", "animatediff_lightning_8step_diffusers.safetensors"), device="cuda"))
+    ad = MotionAdapter()
+    ad.load_state_dict(load_file(hf_hub_download("ByteDance/AnimateDiff-Lightning", "animatediff_lightning_8step_diffusers.safetensors"), device="cpu"))
+    ad = ad.to(torch.float16)
     pipe = AnimateDiffPipeline.from_pretrained(BASE, motion_adapter=ad, image_encoder=enc, torch_dtype=torch.float16).to("cuda")
     pipe.scheduler = EulerDiscreteScheduler.from_config(pipe.scheduler.config, timestep_spacing="trailing", beta_schedule="linear")
-    pipe.enable_vae_slicing()
+    if hasattr(pipe, "safety_checker"): pipe.safety_checker = None
     pipe.load_ip_adapter("h94/IP-Adapter", subfolder="models", weight_name="ip-adapter_sd15.safetensors")
+    pipe = pipe.to("cuda"); _opt(pipe)
     for i in range(12):
         if os.path.exists(clips[i]) and os.path.getsize(clips[i]) > 1000:
             continue
@@ -114,46 +127,54 @@ def _ass(sd, md, D):
                 txt, t0, t1 = str(c), t, t + D / len(raw)
             t = float(t1); rows.append((float(t0), float(t1), txt.strip()))
     else:
-        w = re.sub(r"\b(S\d+|Narrator|[MF]):", "", str(sd.get("script", ""))).split()
+        sc = sd.get("script", "")
+        w = re.sub(r"\b(S\d+|Narrator|[MF]):", "", " ".join(sc) if isinstance(sc, list) else str(sc)).split()
         segs = [" ".join(w[i:i + 6]) for i in range(0, len(w), 6)] or ["Silent Signal"]
         st = D / len(segs)
         rows = [(i * st, (i + 1) * st, g) for i, g in enumerate(segs)]
     lines = []
     for t0, t1, txt in rows:
-        ws = re.sub(r"[{}\n]", " ", txt).split()
+        ws = re.sub(r"[{}\\\r\n]", " ", txt).split()
         st_txt = " ".join((f"{{\\c&H00FFFF00&}}{w}{{\\c&H00FFFFFF&}}" if re.search(r"\d|heart|blood|brain|lung|ear|bone|sneeze", w, re.I) else f"{{\\c&H0000FFFF&}}{w}{{\\c&H00FFFFFF&}}" if len(w) > 6 else w) for w in ws[:10])
-        lines.append(f"Dialogue: 0,{_ts(max(0,t0))},{_ts(min(D,t1))},Cap,{st_txt}")
-    open("/tmp/cap.ass", "w").write(hdr + "\n".join(lines) + "\n")
+        t0c = max(0.0, min(D - 0.2, t0)); t1c = max(t0c + 0.15, min(D, t1))
+        lines.append(f"Dialogue: 0,{_ts(t0c)},{_ts(t1c)},Cap,{st_txt}")
+    open("/tmp/cap.ass", "w", encoding="utf-8").write(hdr + "\n".join(lines) + "\n")
 
 def stage4_assemble(s, m=None, *args, **kwargs):
     sd = s if isinstance(s, dict) else {}
     md = m if isinstance(m, dict) else {}
     wavs = [v for v in md.values() if isinstance(v, str) and v.endswith(".wav") and os.path.exists(v)]
-    wav = wavs[0] if wavs else max(glob.glob("/tmp/*.wav") + glob.glob("*.wav"), key=os.path.getmtime)
+    cands = wavs or sorted(glob.glob("/tmp/*.wav") + glob.glob("*.wav"), key=os.path.getmtime, reverse=True)
+    if not cands: raise RuntimeError("No voice WAV found")
+    wav = cands[0]
     out = md.get("out") or sd.get("out") or ("/kaggle/working/final_short.mp4" if os.path.isdir("/kaggle/working") else "final_short.mp4")
-    D = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nk=1:nw=1", wav]).decode().strip())
+    D = max(1.0, float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nk=1:nw=1", wav]).decode().strip()))
     clips = [f"/tmp/clips/c{i}.mp4" for i in range(12)]
+    valid = [c for c in clips if os.path.exists(c) and os.path.getsize(c) > 1000]
+    if not valid: raise RuntimeError("No clips rendered")
+    for c in clips:
+        if not (os.path.exists(c) and os.path.getsize(c) > 1000): shutil.copy(valid[0], c)
     _ass(sd, md, D)
     cd = D / 12.0
     fc = []
     for i in range(12):
-        ef = "scale=w='if(lt(t,0.45),iw*(1+0.6*t),iw*1.27)':h='if(lt(t,0.45),ih*(1+0.6*t),ih*1.27)':eval=frame,crop=1080:1920," if i == 0 else "format=rgba,rgbashift=rh=-6:bh=6,format=yuv420p," if i == 8 else ""
+        ef = "scale=w='trunc(iw*(1+0.27*min(t/0.45,1))/2)*2':h='trunc(ih*(1+0.27*min(t/0.45,1))/2)*2':eval=frame,crop=1080:1920," if i == 0 else "format=rgba,rgbashift=rh=-6:bh=6,format=yuv420p," if i == 8 else ""
         fc.append(f"[{i}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,{ef}fps=30,tpad=stop_mode=clone:stop_duration=4,trim=duration={cd:.3f},setpts=PTS-STARTPTS[v{i}]")
     fc.append("".join(f"[v{i}]" for i in range(12)) + "concat=n=12:v=1:a=0[vc];[vc]drawbox=x=0:y=0:w=1080:h=220:color=black@0.35:t=fill,ass=/tmp/cap.ass,format=yuv420p[vout]")
     t8 = round(8 * cd, 3)
-    fc.append(f"[12:a]volume=enable='between(t,{max(0,t8-0.25):.3f},{t8:.3f})':volume=0.05,apad=pad_dur=0.10,atrim=duration={D:.3f},asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[va]")
+    fc.append(f"[12:a]volume=enable='between(t,{max(0,t8-0.25):.3f},{t8:.3f})':volume=0.05,apad=pad_dur=0.10,atrim=duration={D:.3f},asetpts=PTS-STARTPTS,aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[va]")
     st = ["[b0]", "[hb1]", "[hb2]", "[liq]", "[crk]", "[rng]"]
     fc.append(f"aevalsrc=exprs='0.06*sin(2*PI*55*t)':s=44100:d={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[b0]")
     fc.append(f"aevalsrc=exprs='0.22*lt(mod(t,0.9),0.12)*sin(2*PI*62*t)':s=44100:d={D*0.5:.3f},apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[hb1]")
-    fc.append(f"aevalsrc=exprs='0.30*lt(mod(t,0.45),0.10)*sin(2*PI*72*t)':s=44100:d={D*0.5:.3f},adelay={max(1,int(D*500))}:all=1,apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[hb2]")
+    fc.append(f"aevalsrc=exprs='0.30*lt(mod(t,0.45),0.10)*sin(2*PI*72*t)':s=44100:d={D*0.5:.3f},adelay={max(1,int(D*500))},apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[hb2]")
     fc.append(f"anoisesrc=c=pink:a=0.18:d={D:.3f}:r=44100,lowpass=f=480,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[liq]")
-    fc.append(f"anoisesrc=c=white:a=0.45:d=0.12:r=44100,bandpass=f=1800:width_type=h:width=900,adelay={max(1,int(4*cd*1000))}:all=1,apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[crk]")
-    fc.append(f"aevalsrc=exprs='0.04*sin(2*PI*3400*t)':s=44100:d=2.5,afade=t=in:d=0.3,afade=t=out:st=1.7:d=0.8,adelay={max(1,int(5*cd*1000))}:all=1,apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[rng]")
+    fc.append(f"anoisesrc=c=white:a=0.45:d=0.12:r=44100,bandpass=f=1800:width_type=h:width=900,adelay={max(1,int(4*cd*1000))},apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[crk]")
+    fc.append(f"aevalsrc=exprs='0.04*sin(2*PI*3400*t)':s=44100:d=2.5,afade=t=in:d=0.3,afade=t=out:st=1.7:d=0.8,adelay={max(1,int(5*cd*1000))},apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[rng]")
     for i in range(1, 12):
         st.append(f"[w{i}]")
-        fc.append(f"anoisesrc=c=pink:a=0.28:d=0.16:r=44100,bandpass=f=900:width_type=h:width=600,afade=t=out:d=0.16,adelay={max(1,int(i*cd*1000))}:all=1,apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[w{i}]")
-    fc.append("".join(st) + f"amix=inputs={len(st)}:duration=first:normalize=0[sfx];[va][sfx]amix=inputs=2:duration=first:normalize=0,acompressor=threshold=0.126:ratio=3:attack=5:release=100,loudnorm=I=-16:TP=-1.5,aformat=channel_layouts=stereo[aout]")
-    open("/tmp/fc.txt", "w").write(";\n".join(fc))
+        fc.append(f"anoisesrc=c=pink:a=0.28:d=0.16:r=44100,bandpass=f=900:width_type=h:width=600,afade=t=out:st=0:d=0.16,adelay={max(1,int(i*cd*1000))},apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[w{i}]")
+    fc.append("".join(st) + f"amix=inputs={len(st)}:duration=first:normalize=0[sfx];[va][sfx]amix=inputs=2:duration=first:normalize=0,acompressor=threshold=0.126:ratio=3:attack=5:release=100,loudnorm=I=-16:TP=-1.5,aresample=44100,aformat=channel_layouts=stereo[aout]")
+    open("/tmp/fc.txt", "w", encoding="utf-8").write(";\n".join(fc))
     cmd = ["ffmpeg", "-y"] + sum([["-i", c] for c in clips], []) + ["-i", wav, "-filter_complex_script", "/tmp/fc.txt", "-map", "[vout]", "-map", "[aout]", "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-shortest", out]
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
