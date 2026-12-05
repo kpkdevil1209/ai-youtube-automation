@@ -63,7 +63,7 @@ jobs:
       - name: Step 1 - Live Viral Trend & Verified Dossier Scout
         run: |
           pgrep -x ollama >/dev/null || (nohup ollama serve >/tmp/ollama.log 2>&1 & sleep 4)
-          rm -f trending_topic.json current_script.json final_audio.wav beat_meta.json subtitles* final_output.mp4 final_video.mp4
+          rm -f trending_topic.json current_script.json final_audio.wav beat_meta.json subtitles* final_output.mp4 final_video.mp4 final_short.mp4
           python -u viral_trend_agent.py
 
       - name: Step 2 - Setup Kaggle Credentials
@@ -144,7 +144,10 @@ jobs:
             sleep 15
           done
           kaggle kernels output "$KERNEL_ID" -p .
-          [ -f final_output.mp4 ] || mv -f final_video.mp4 final_output.mp4
+          if [ ! -f final_output.mp4 ]; then
+            if [ -f final_short.mp4 ]; then mv -f final_short.mp4 final_output.mp4;
+            elif [ -f final_video.mp4 ]; then mv -f final_video.mp4 final_output.mp4; fi
+          fi
           ls -lh final_output.mp4 current_script.json
 
       - name: Step 4 - Technical QA & YouTube Global Upload
