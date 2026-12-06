@@ -6,35 +6,25 @@ from huggingface_hub import hf_hub_download
 from safetensors.torch import load_file
 
 BASE = "emilianJR/epiCRealism"
-STYLE = "Realistic 3D medical animation, translucent human anatomy, clean studio lighting, no cartoon monsters or deformed limbs"
-NEG = "child, kid, baby, boy, detached legs, monster, smile, laughing, deformed limbs, changing hair, cartoon, 2d, text, watermark, blurry"
-CHAR = "30-year-old bald adult man in gray crewneck t-shirt, realistic 3D medical animation character, neutral studio lighting, centered single subject, solo"
+STYLE = "Realistic 3D medical animation, clean volumetric studio lighting, octane render, scientific CGI, sharp focus"
+MED_STYLE = "3d medical animation style, translucent human tissue X-ray cutaway, intricate biological structures, subsurface scattering, glowing internal pathways, soft volumetric studio lighting, octane render, scientific accuracy, cinematic depth of field"
+NEG = "child, kid, baby, boy, detached legs, monster, smile, laughing, deformed limbs, grotesque gore, flat lighting, changing hair, cartoon, 2d, anime, text, watermark, blurry"
+CHAR = "30-year-old bald adult man in gray crewneck t-shirt, realistic 3D medical animation character, neutral studio background, centered single subject, solo"
 SCALES = [
-    "extreme dramatic shock close-up face, intense studio rim light",
+    "extreme dramatic shock close-up face, intense rim light",
     "macro translucent X-ray cross-section cutaway",
     "tight over-the-shoulder panic reaction shot",
     "microscopic cellular level close-up view",
-    "translucent full organ X-ray cutaway",
+    "translucent internal organ X-ray cutaway",
     "low angle tilted high-tension portrait",
     "deep internal anatomical macro zoom",
     "tight side-profile sweating distress shot",
     "extreme dramatic X-ray shock climax view",
-    "microscopic tissue damage reaction close-up",
+    "microscopic tissue reaction close-up",
     "translucent upper-body system reaction shot",
     "front medium tension shot matching opening frame",
 ]
-ORGANS = [
-    (r"pimple|acne|bacteria|pus|triangle|sinus|nose", "macro 3D medical cutaway of facial danger triangle skin showing bacteria entering valveless facial veins toward skull base"),
-    (r"blood|cell|vein|arter|vessel|clot|caffeine|energy|sugar", "microscopic 3D medical animation inside glowing human blood vessel, red blood cells and adrenaline molecules surging rapidly"),
-    (r"heart|beat|pulse|pump|chest|cardiac|pressure", "translucent human chest X-ray cutaway showing realistic 3D beating heart muscle slamming violently inside ribcage"),
-    (r"brain|neuron|nerve|synap|skull|mind|hallucinat|head", "translucent human skull cutaway showing glowing 3D brain cortex with intense electric neuron sparks and swelling vessels"),
-    (r"ear|hear|sound|ring|drum|silent|ech|quiet|sneeze|throat", "macro 3D medical cutaway inside human head and ear canal showing extreme air pressure stretching the eardrum"),
-    (r"stomach|acid|gut|digest|nausea|swallow|gum|magnet", "translucent abdomen cutaway showing glowing 3D stomach acid churning and intestinal walls pulling under tension"),
-    (r"lung|breath|air|oxygen|chok|suffocat|diaphragm", "translucent torso X-ray cutaway showing twin 3D lungs expanding under extreme pressure inside ribcage"),
-    (r"bone|joint|shoulder|knee|neck|spine|crack|dislocat|fractur|rib", "translucent 3D skeletal cutaway showing vertebrae bones, arteries, and joint ligaments snapping under pressure"),
-    (r"eye|pupil|retina|vision|blind|blink|lens|sleep", "macro 3D medical cutaway inside human eyeball showing inflamed cornea and optic nerve glowing rapidly"),
-    (r"skin|sweat|pore|burn|cold|freez|frost|wet|hair", "microscopic 3D cutaway of human skin layers showing pores, sweat glands, and nerve endings pulsing rapidly"),
-]
+INT_RE = re.compile(r"\b(inside|x-ray|cutaway|microscop|organ|cell|vein|arter|nerve|muscle|bone|tissue|gland|blood|heart|brain|lung|stomach|liver|kidney|spine|throat|ear|eye|vessel|cornea|sinus|vertebra|esophagus|intestine|capillary|bacteria|acid)\b", re.I)
 
 def _mood(t):
     s = t.lower()
@@ -49,13 +39,15 @@ def _mood(t):
     return "serious tense alert face, focused wide eyes"
 
 def _p(sp, vp, i, force_int=False):
-    comb = f"{sp} {vp}"
-    org = next((v for pat, v in ORGANS if re.search(pat, comb.lower())), "")
+    raw = str(vp or sp).strip()
+    tag_int = raw.upper().startswith("[INT]")
+    clean_vp = re.sub(r"^\[(INT|EXT)\]\s*", "", raw, flags=re.I)
+    comb = f"{sp} {clean_vp}"
     sc = SCALES[i % len(SCALES)]
-    if force_int or (org and i % 2 == 1) or i in (3, 6, 9):
-        v = org or f"translucent human body X-ray cutaway showing internal glowing organs reacting to {vp[:60]}"
-        return f"{sc}, {v}, {STYLE}", True
-    act = re.sub(r"[^a-zA-Z0-9 ,.-]", "", vp or sp)[:75]
+    if force_int or tag_int or INT_RE.search(comb):
+        subj = re.sub(r"[^a-zA-Z0-9 ,.-]", "", clean_vp or sp)[:85]
+        return f"{sc}, {subj}, {MED_STYLE}", True
+    act = re.sub(r"[^a-zA-Z0-9 ,.-]", "", clean_vp or sp)[:75]
     return f"{CHAR}, {_mood(comb)}, {sc}, {act}, {STYLE}", False
 
 def _clr():
@@ -76,7 +68,7 @@ def stage3_render(s, m=None, *args, **kwargs):
     sc_raw = sd.get("script", "")
     words = re.sub(r"\b(S\d+|Narrator|[MF]):", "", " ".join(sc_raw) if isinstance(sc_raw, list) else str(sc_raw)).split()
     step = max(1, len(words) // 12)
-    while len(vps) < 12: vps.append(vps[-1] if vps else "human body reacting internally")
+    while len(vps) < 12: vps.append(vps[-1] if vps else "[INT] translucent human anatomy reacting")
     hs = set(sd.get("hero_shots") or sd.get("hs") or md.get("hs") or [1, 4, 8])
     prms = [_p(" ".join(words[i * step:(i + 1) * step]), str(vps[i]), i, i in hs) for i in range(12)]
     clips = [f"/tmp/clips/c{i}.mp4" for i in range(12)]
@@ -124,16 +116,12 @@ def _ts(x):
 def _ass(sd, md, D):
     hdr = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: Cap,DejaVu Sans,78,&H00FFFFFF,&H00000000,&H90000000,-1,0,0,0,100,100,0,0,1,6,3,2,50,50,290,1\nStyle: Hook,DejaVu Sans,68,&H0000FFFF,&H00000000,&HC0000000,-1,0,0,0,100,100,0,0,1,6,3,8,45,45,165,1\n\n[Events]\nFormat: Layer,Start,End,Style,Text\n"
     raw = md.get("chunks") if isinstance(md, dict) else None
-    rows = []
-    if raw:
-        for c in raw:
-            rows.append((float(c["start"]), float(c["end"]), str(c["text"]).strip()))
-    else:
+    rows = [(float(c["start"]), float(c["end"]), str(c["text"]).strip()) for c in raw] if raw else []
+    if not rows:
         sc = sd.get("script", "")
         w = re.sub(r"\b(S\d+|Narrator|[MF]):", "", " ".join(sc) if isinstance(sc, list) else str(sc)).split()
         segs = [" ".join(w[i:i + 3]) for i in range(0, len(w), 3)] or ["Silent Signal"]
-        st = D / len(segs)
-        rows = [(i * st, (i + 1) * st, g) for i, g in enumerate(segs)]
+        st = D / len(segs); rows = [(i * st, (i + 1) * st, g) for i, g in enumerate(segs)]
     lines = []
     hw = re.sub(r"#\w+|[{}\\\r\n]", "", str(sd.get("title") or sd.get("topic") or "")).upper().split()[:5]
     if hw: lines.append(f"Dialogue: 0,0:00:00.00,0:00:01.80,Hook,{{\\fad(0,250)}}{' '.join(hw)}")
