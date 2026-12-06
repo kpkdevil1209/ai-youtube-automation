@@ -9,44 +9,58 @@ BASE = "emilianJR/epiCRealism"
 STYLE = "Realistic 3D medical animation, translucent human anatomy, clean studio lighting, no cartoon monsters or deformed limbs"
 NEG = "child, kid, baby, boy, detached legs, monster, smile, laughing, deformed limbs, changing hair, cartoon, 2d, text, watermark, blurry"
 CHAR = "30-year-old bald adult man in gray crewneck t-shirt, realistic 3D medical animation character, neutral studio lighting, centered single subject, solo"
-ANGLES = ["establishing 3/4 wide shot", "medium front shot", "tight extreme close-up face", "over-the-shoulder shot", "low angle tilted shot", "top-down bird-eye view"]
+SCALES = [
+    "extreme dramatic shock close-up face, intense studio rim light",
+    "macro translucent X-ray cross-section cutaway",
+    "tight over-the-shoulder panic reaction shot",
+    "microscopic cellular level close-up view",
+    "translucent full organ X-ray cutaway",
+    "low angle tilted high-tension portrait",
+    "deep internal anatomical macro zoom",
+    "tight side-profile sweating distress shot",
+    "extreme dramatic X-ray shock climax view",
+    "microscopic tissue damage reaction close-up",
+    "translucent upper-body system reaction shot",
+    "front medium tension shot matching opening frame",
+]
 ORGANS = [
-    (r"blood|cell|vein|arter|vessel|clot", "microscopic 3D medical animation inside glowing human blood vessel, red blood cells rushing through pulsing artery"),
-    (r"heart|beat|pulse|pump|chest|cardiac", "translucent human chest X-ray cutaway showing realistic 3D beating heart muscle pumping blood inside ribcage"),
-    (r"brain|neuron|nerve|synap|skull|mind|hallucinat", "translucent human skull cutaway showing glowing 3D brain cortex and rapid electric neuron sparks"),
-    (r"ear|hear|sound|ring|drum|silent|ech|quiet|sneeze|sinus|nose|throat", "macro 3D medical cutaway inside human head and nasal-ear-throat canal showing high-pressure airwaves and vibrating eardrum"),
-    (r"stomach|acid|gut|digest|nausea|swallow", "translucent abdomen cutaway showing glowing 3D stomach churning digestive acid and contracting walls"),
-    (r"lung|breath|air|oxygen|chok|suffocat|diaphragm", "translucent torso X-ray cutaway showing twin 3D lungs expanding violently under high air pressure inside ribcage"),
-    (r"bone|joint|shoulder|knee|neck|crack|dislocat|fractur|rib", "translucent 3D skeletal cutaway showing bones and joint ligaments snapping and shifting under pressure"),
-    (r"eye|pupil|retina|vision|blind|blink", "macro 3D medical cutaway inside human eyeball showing iris constricting and optic nerve glowing"),
-    (r"skin|sweat|pore|burn|cold|freez|frost", "microscopic 3D cutaway of human skin layers showing sweat glands and capillaries constricting"),
+    (r"pimple|acne|bacteria|pus|triangle|sinus|nose", "macro 3D medical cutaway of facial danger triangle skin showing bacteria entering valveless facial veins toward skull base"),
+    (r"blood|cell|vein|arter|vessel|clot|caffeine|energy|sugar", "microscopic 3D medical animation inside glowing human blood vessel, red blood cells and adrenaline molecules surging rapidly"),
+    (r"heart|beat|pulse|pump|chest|cardiac|pressure", "translucent human chest X-ray cutaway showing realistic 3D beating heart muscle slamming violently inside ribcage"),
+    (r"brain|neuron|nerve|synap|skull|mind|hallucinat|head", "translucent human skull cutaway showing glowing 3D brain cortex with intense electric neuron sparks and swelling vessels"),
+    (r"ear|hear|sound|ring|drum|silent|ech|quiet|sneeze|throat", "macro 3D medical cutaway inside human head and ear canal showing extreme air pressure stretching the eardrum"),
+    (r"stomach|acid|gut|digest|nausea|swallow|gum|magnet", "translucent abdomen cutaway showing glowing 3D stomach acid churning and intestinal walls pulling under tension"),
+    (r"lung|breath|air|oxygen|chok|suffocat|diaphragm", "translucent torso X-ray cutaway showing twin 3D lungs expanding under extreme pressure inside ribcage"),
+    (r"bone|joint|shoulder|knee|neck|spine|crack|dislocat|fractur|rib", "translucent 3D skeletal cutaway showing vertebrae bones, arteries, and joint ligaments snapping under pressure"),
+    (r"eye|pupil|retina|vision|blind|blink|lens|sleep", "macro 3D medical cutaway inside human eyeball showing inflamed cornea and optic nerve glowing rapidly"),
+    (r"skin|sweat|pore|burn|cold|freez|frost|wet|hair", "microscopic 3D cutaway of human skin layers showing pores, sweat glands, and nerve endings pulsing rapidly"),
 ]
 
 def _mood(t):
     s = t.lower()
-    if any(k in s for k in ("panic", "terrify", "kill", "die", "stop", "fail", "burst", "ruptur", "explod")):
+    if any(k in s for k in ("panic", "terrify", "kill", "die", "stop", "fail", "burst", "ruptur", "explod", "fatal")):
         return "panicked wide-eyed terrified face, sweating forehead, open gasp"
-    if any(k in s for k in ("pain", "ache", "burn", "tear", "snap", "crack", "hurt", "cramp", "pressure")):
+    if any(k in s for k in ("pain", "ache", "burn", "tear", "snap", "crack", "hurt", "cramp", "pressure", "swell")):
         return "painful grimacing face, clenched jaw, sweating temples, tense neck"
-    if any(k in s for k in ("shock", "sudden", "weird", "strange", "dizzy", "ring", "spiral")):
+    if any(k in s for k in ("shock", "sudden", "weird", "strange", "dizzy", "ring", "spiral", "worst")):
         return "shocked frowning face, raised eyebrows, tense worried stare"
-    if any(k in s for k in ("collapse", "weak", "fade", "tired", "pale", "slow")):
+    if any(k in s for k in ("collapse", "weak", "fade", "tired", "pale", "slow", "numb")):
         return "exhausted pale face, drooping eyelids, strained breathing"
-    return "serious focused neutral face, calm closed mouth"
+    return "serious tense alert face, focused wide eyes"
 
 def _p(sp, vp, i, force_int=False):
     comb = f"{sp} {vp}"
     org = next((v for pat, v in ORGANS if re.search(pat, comb.lower())), "")
-    if org or force_int:
-        v = org or f"translucent human body X-ray cutaway showing internal glowing organs reacting to {vp[:65]}"
-        return f"{v}, {STYLE}", True
-    act = re.sub(r"[^a-zA-Z0-9 ,.-]", "", vp or sp)[:80]
-    return f"{CHAR}, {_mood(comb)}, {ANGLES[i % len(ANGLES)]}, {act}, {STYLE}", False
+    sc = SCALES[i % len(SCALES)]
+    if force_int or (org and i % 2 == 1) or i in (3, 6, 9):
+        v = org or f"translucent human body X-ray cutaway showing internal glowing organs reacting to {vp[:60]}"
+        return f"{sc}, {v}, {STYLE}", True
+    act = re.sub(r"[^a-zA-Z0-9 ,.-]", "", vp or sp)[:75]
+    return f"{CHAR}, {_mood(comb)}, {sc}, {act}, {STYLE}", False
 
 def _clr():
     gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    if torch.cuda.is_available(): torch.cuda.empty_cache()
 
 def _opt(p):
     if hasattr(p, "enable_vae_slicing"): p.enable_vae_slicing()
@@ -60,19 +74,16 @@ def stage3_render(s, m=None, *args, **kwargs):
     md = m if isinstance(m, dict) else {}
     vps = list(sd.get("visual_prompts") or sd.get("prompts") or sd.get("beats") or [])[:12]
     sc_raw = sd.get("script", "")
-    sc_txt = " ".join(sc_raw) if isinstance(sc_raw, list) else str(sc_raw)
-    words = re.sub(r"\b(S\d+|Narrator|[MF]):", "", sc_txt).split()
+    words = re.sub(r"\b(S\d+|Narrator|[MF]):", "", " ".join(sc_raw) if isinstance(sc_raw, list) else str(sc_raw)).split()
     step = max(1, len(words) // 12)
-    while len(vps) < 12:
-        vps.append(vps[-1] if vps else "human body reacting internally")
+    while len(vps) < 12: vps.append(vps[-1] if vps else "human body reacting internally")
     hs = set(sd.get("hero_shots") or sd.get("hs") or md.get("hs") or [1, 4, 8])
     prms = [_p(" ".join(words[i * step:(i + 1) * step]), str(vps[i]), i, i in hs) for i in range(12)]
     clips = [f"/tmp/clips/c{i}.mp4" for i in range(12)]
 
     sp = StableDiffusionPipeline.from_pretrained(BASE, torch_dtype=torch.float16, safety_checker=None, requires_safety_checker=False).to("cuda")
     ref = sp(f"{CHAR}, front portrait, neutral face, {STYLE}", negative_prompt=NEG, width=512, height=512, num_inference_steps=20, generator=torch.Generator("cuda").manual_seed(42)).images[0]
-    ref.save("/tmp/char_ref.png")
-    del sp; _clr()
+    ref.save("/tmp/char_ref.png"); del sp; _clr()
 
     wp = None
     try:
@@ -100,8 +111,7 @@ def stage3_render(s, m=None, *args, **kwargs):
     pipe.load_ip_adapter("h94/IP-Adapter", subfolder="models", weight_name="ip-adapter_sd15.safetensors")
     pipe = pipe.to("cuda"); _opt(pipe)
     for i in range(12):
-        if os.path.exists(clips[i]) and os.path.getsize(clips[i]) > 1000:
-            continue
+        if os.path.exists(clips[i]) and os.path.getsize(clips[i]) > 1000: continue
         pipe.set_ip_adapter_scale(0.0 if prms[i][1] else 0.62)
         fr = pipe(prompt=prms[i][0], negative_prompt=NEG, ip_adapter_image=ref, num_frames=16, height=672, width=384, num_inference_steps=8, guidance_scale=1.5).frames[0]
         export_to_video(fr, clips[i], fps=8)
@@ -112,37 +122,33 @@ def _ts(x):
     return f"{int(x//3600)}:{int((x%3600)//60):02d}:{x%60:05.2f}"
 
 def _ass(sd, md, D):
-    hdr = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: Cap,DejaVu Sans,74,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,5,3,2,50,50,290,1\n\n[Events]\nFormat: Layer,Start,End,Style,Text\n"
-    raw = next((v for v in md.values() if isinstance(v, list) and v), None) if isinstance(md, dict) else None
+    hdr = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: Cap,DejaVu Sans,78,&H00FFFFFF,&H00000000,&H90000000,-1,0,0,0,100,100,0,0,1,6,3,2,50,50,290,1\nStyle: Hook,DejaVu Sans,68,&H0000FFFF,&H00000000,&HC0000000,-1,0,0,0,100,100,0,0,1,6,3,8,45,45,165,1\n\n[Events]\nFormat: Layer,Start,End,Style,Text\n"
+    raw = md.get("chunks") if isinstance(md, dict) else None
     rows = []
     if raw:
-        t = 0.0
         for c in raw:
-            if isinstance(c, dict):
-                txt = str(c.get("text") or c.get("t") or "")
-                t0 = float(c.get("start", c.get("s", t))); t1 = float(c.get("end", c.get("e", t0 + float(c.get("dur", D / len(raw))))))
-            elif isinstance(c, (list, tuple)) and len(c) >= 3:
-                t0, t1, txt = (c[1], c[2], c[0]) if isinstance(c[0], str) else (c[0], c[1], c[2])
-            else:
-                txt, t0, t1 = str(c), t, t + D / len(raw)
-            t = float(t1); rows.append((float(t0), float(t1), txt.strip()))
+            rows.append((float(c["start"]), float(c["end"]), str(c["text"]).strip()))
     else:
         sc = sd.get("script", "")
         w = re.sub(r"\b(S\d+|Narrator|[MF]):", "", " ".join(sc) if isinstance(sc, list) else str(sc)).split()
-        segs = [" ".join(w[i:i + 6]) for i in range(0, len(w), 6)] or ["Silent Signal"]
+        segs = [" ".join(w[i:i + 3]) for i in range(0, len(w), 3)] or ["Silent Signal"]
         st = D / len(segs)
         rows = [(i * st, (i + 1) * st, g) for i, g in enumerate(segs)]
     lines = []
+    hw = re.sub(r"#\w+|[{}\\\r\n]", "", str(sd.get("title") or sd.get("topic") or "")).upper().split()[:5]
+    if hw: lines.append(f"Dialogue: 0,0:00:00.00,0:00:01.80,Hook,{{\\fad(0,250)}}{' '.join(hw)}")
     for t0, t1, txt in rows:
         ws = re.sub(r"[{}\\\r\n]", " ", txt).split()
-        st_txt = " ".join((f"{{\\c&H00FFFF00&}}{w}{{\\c&H00FFFFFF&}}" if re.search(r"\d|heart|blood|brain|lung|ear|bone|sneeze", w, re.I) else f"{{\\c&H0000FFFF&}}{w}{{\\c&H00FFFFFF&}}" if len(w) > 6 else w) for w in ws[:10])
-        t0c = max(0.0, min(D - 0.2, t0)); t1c = max(t0c + 0.15, min(D, t1))
-        lines.append(f"Dialogue: 0,{_ts(t0c)},{_ts(t1c)},Cap,{st_txt}")
+        groups = [ws[k:k + 3] for k in range(0, len(ws), 3)] or [ws]
+        dt = max(0.15, (t1 - t0)) / len(groups)
+        for j, grp in enumerate(groups):
+            g0 = max(0.0, min(D - 0.15, t0 + j * dt)); g1 = max(g0 + 0.12, min(D, t0 + (j + 1) * dt))
+            st_txt = " ".join((f"{{\\c&H00FFFF00&}}{w}{{\\c&H00FFFFFF&}}" if re.search(r"\d|heart|blood|brain|lung|ear|bone|nerve|vein|death|dead", w, re.I) else f"{{\\c&H0000FFFF&}}{w}{{\\c&H00FFFFFF&}}" if len(w) > 5 else w) for w in grp)
+            lines.append(f"Dialogue: 0,{_ts(g0)},{_ts(g1)},Cap,{st_txt}")
     open("/tmp/cap.ass", "w", encoding="utf-8").write(hdr + "\n".join(lines) + "\n")
 
 def stage4_assemble(s, m=None, *args, **kwargs):
-    sd = s if isinstance(s, dict) else {}
-    md = m if isinstance(m, dict) else {}
+    sd = s if isinstance(s, dict) else {}; md = m if isinstance(m, dict) else {}
     wavs = [v for v in md.values() if isinstance(v, str) and v.endswith(".wav") and os.path.exists(v)]
     cands = wavs or sorted(glob.glob("/tmp/*.wav") + glob.glob("*.wav"), key=os.path.getmtime, reverse=True)
     if not cands: raise RuntimeError("No voice WAV found")
@@ -155,20 +161,23 @@ def stage4_assemble(s, m=None, *args, **kwargs):
     for c in clips:
         if not (os.path.exists(c) and os.path.getsize(c) > 1000): shutil.copy(valid[0], c)
     _ass(sd, md, D)
-    cd = D / 12.0
-    fc = []
+    cd = D / 12.0; fc = []
     for i in range(12):
-        ef = "scale=w='trunc(iw*(1+0.27*min(t/0.45,1))/2)*2':h='trunc(ih*(1+0.27*min(t/0.45,1))/2)*2':eval=frame,crop=1080:1920," if i == 0 else "format=rgba,rgbashift=rh=-6:bh=6,format=yuv420p," if i == 8 else ""
+        if i == 0: ef = "fade=t=in:st=0:d=0.14:color=white,scale=w='trunc(iw*(1+0.32*min(t/0.40,1))/2)*2':h='trunc(ih*(1+0.32*min(t/0.40,1))/2)*2':eval=frame,crop=1080:1920,"
+        elif i == 8: ef = "format=rgba,rgbashift=rh=-8:bh=8,format=yuv420p,"
+        elif i % 2 == 0: ef = "scale=w='trunc(iw*(1+0.08*min(t/2.5,1))/2)*2':h='trunc(ih*(1+0.08*min(t/2.5,1))/2)*2':eval=frame,crop=1080:1920,"
+        else: ef = ""
         fc.append(f"[{i}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,{ef}fps=30,tpad=stop_mode=clone:stop_duration=4,trim=duration={cd:.3f},setpts=PTS-STARTPTS[v{i}]")
-    fc.append("".join(f"[v{i}]" for i in range(12)) + "concat=n=12:v=1:a=0[vc];[vc]drawbox=x=0:y=0:w=1080:h=220:color=black@0.35:t=fill,ass=/tmp/cap.ass,format=yuv420p[vout]")
+    fc.append("".join(f"[v{i}]" for i in range(12)) + "concat=n=12:v=1:a=0[vc];[vc]drawbox=x=0:y=0:w=1080:h=240:color=black@0.42:t=fill,ass=/tmp/cap.ass,format=yuv420p[vout]")
     t8 = round(8 * cd, 3)
-    fc.append(f"[12:a]volume=enable='between(t,{max(0,t8-0.25):.3f},{t8:.3f})':volume=0.05,apad=pad_dur=0.10,atrim=duration={D:.3f},asetpts=PTS-STARTPTS,aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[va]")
-    st = ["[b0]", "[hb1]", "[hb2]", "[liq]", "[crk]", "[rng]"]
+    fc.append(f"[12:a]volume=enable='between(t,{max(0,t8-0.28):.3f},{t8:.3f})':volume=0.04,apad=pad_dur=0.10,atrim=duration={D:.3f},asetpts=PTS-STARTPTS,aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[va]")
+    st = ["[b0]", "[boom]", "[hb1]", "[hb2]", "[liq]", "[crk]", "[rng]"]
     fc.append(f"aevalsrc=exprs='0.06*sin(2*PI*55*t)':s=44100:d={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[b0]")
+    fc.append(f"aevalsrc=exprs='0.45*exp(-7*t)*sin(2*PI*65*t)':s=44100:d=0.45,apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[boom]")
     fc.append(f"aevalsrc=exprs='0.22*lt(mod(t,0.9),0.12)*sin(2*PI*62*t)':s=44100:d={D*0.5:.3f},apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[hb1]")
-    fc.append(f"aevalsrc=exprs='0.30*lt(mod(t,0.45),0.10)*sin(2*PI*72*t)':s=44100:d={D*0.5:.3f},adelay={max(1,int(D*500))},apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[hb2]")
+    fc.append(f"aevalsrc=exprs='0.32*lt(mod(t,0.45),0.10)*sin(2*PI*72*t)':s=44100:d={D*0.5:.3f},adelay={max(1,int(D*500))},apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[hb2]")
     fc.append(f"anoisesrc=c=pink:a=0.18:d={D:.3f}:r=44100,lowpass=f=480,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[liq]")
-    fc.append(f"anoisesrc=c=white:a=0.45:d=0.12:r=44100,bandpass=f=1800:width_type=h:width=900,adelay={max(1,int(4*cd*1000))},apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[crk]")
+    fc.append(f"anoisesrc=c=white:a=0.48:d=0.12:r=44100,bandpass=f=1800:width_type=h:width=900,adelay={max(1,int(4*cd*1000))},apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[crk]")
     fc.append(f"aevalsrc=exprs='0.04*sin(2*PI*3400*t)':s=44100:d=2.5,afade=t=in:d=0.3,afade=t=out:st=1.7:d=0.8,adelay={max(1,int(5*cd*1000))},apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[rng]")
     for i in range(1, 12):
         st.append(f"[w{i}]")
@@ -177,6 +186,5 @@ def stage4_assemble(s, m=None, *args, **kwargs):
     open("/tmp/fc.txt", "w", encoding="utf-8").write(";\n".join(fc))
     cmd = ["ffmpeg", "-y"] + sum([["-i", c] for c in clips], []) + ["-i", wav, "-filter_complex_script", "/tmp/fc.txt", "-map", "[vout]", "-map", "[aout]", "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-shortest", out]
     res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        print(res.stderr[-800:]); raise RuntimeError("Stage 4 failed")
+    if res.returncode != 0: print(res.stderr[-800:]); raise RuntimeError("Stage 4 failed")
     return out
