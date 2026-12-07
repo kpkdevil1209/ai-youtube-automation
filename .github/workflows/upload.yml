@@ -98,12 +98,20 @@ jobs:
           python3 -c 'import json, os, re; u=json.load(open(os.path.expanduser("~/.kaggle/kaggle.json")))["username"]; p="kaggle_render/kernel-metadata.json"; m=json.load(open(p)); s=re.sub(r"[^a-z0-9-]+","-",m.get("id",f"{u}/silent-signal-render-v2").split("/")[-1].lower()).strip("-") or "silent-signal-render-v2"; s="silent-signal-render-v2" if s=="devil-video-render-engine" else s; m["id"]=f"{u}/{s}"; m["title"]=s; m["enable_gpu"]=True; m["enable_internet"]=True; m["dataset_sources"]=[f"{u}/devil-insanity-assets"]; json.dump(m,open(p,"w"),indent=2); print("Synced:",m["id"])'
           KERNEL_ID=$(python3 -c 'import json; print(json.load(open("kaggle_render/kernel-metadata.json"))["id"])')
 
-          for w in $(seq 1 16); do
+          for w in $(seq 1 4); do
             CUR_ST=$(kaggle kernels status "$KERNEL_ID" 2>&1 || true)
-            echo "[Pre-Check $w/16] $CUR_ST"
+            echo "[Pre-Check $w/4] $CUR_ST"
             echo "$CUR_ST" | grep -qi "cancel_acknowledged" || break
-            sleep 15
+            sleep 10
           done
+
+          if echo "$CUR_ST" | grep -qi "cancel_acknowledged"; then
+            NEW_SLUG="silent-sig-v${{ github.run_number }}-${{ github.run_attempt }}-$(date +%s | tail -c 5)"
+            echo "[*] Bricked slug detected - switching to fresh kernel: $NEW_SLUG"
+            python3 -c 'import json, os, sys; ns=sys.argv[1]; u=json.load(open(os.path.expanduser("~/.kaggle/kaggle.json")))["username"]; p="kaggle_render/kernel-metadata.json"; m=json.load(open(p)); m["id"]=f"{u}/{ns}"; m["title"]=ns; m["enable_gpu"]=True; m["enable_internet"]=True; m["dataset_sources"]=[f"{u}/devil-insanity-assets"]; json.dump(m,open(p,"w"),indent=2)' "$NEW_SLUG"
+            KERNEL_ID=$(python3 -c 'import json; print(json.load(open("kaggle_render/kernel-metadata.json"))["id"])')
+            CUR_ST=""
+          fi
 
           if echo "$CUR_ST" | grep -qiE "queued|running"; then
             echo "[*] Already active on Kaggle - attaching to existing run!"
