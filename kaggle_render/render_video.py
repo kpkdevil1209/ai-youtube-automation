@@ -1,5 +1,9 @@
 import gc, glob, json, os, re, shutil, subprocess, sys, time, urllib.request
 
+os.environ["HF_HOME"] = "/tmp/hf_cache"
+os.environ["HF_HUB_CACHE"] = "/tmp/hf_cache/hub"
+os.makedirs("/tmp/hf_cache/hub", exist_ok=True)
+
 for p in [".", "/kaggle/src"] + glob.glob("/kaggle/input/*"):
     if os.path.isdir(p) and p not in sys.path:
         sys.path.insert(0, p)
@@ -50,6 +54,7 @@ def stop_ollama():
         pass
     sh(["ollama", "stop", "qwen2.5:14b"], check=False)
     sh(["pkill", "-9", "-f", "ollama"], check=False)
+    shutil.rmtree(os.path.expanduser("~/.ollama/models"), ignore_errors=True)
     gc.collect()
 
 def load_history():
@@ -142,7 +147,7 @@ def stage1_script():
         prompt = (
             f"Write a viral 28-35 second Zack D. Films style 3D medical Shorts script about: '{topic}' (Organ: {organ}). "
             "Rules:\n"
-            "1. WORD COUNT: Strictly 75 to 98 English words total (spoken narration ONLY, zero stage directions or speaker labels).\n"
+            "1. WORD COUNT: Strictly 75 to 96 English words total (spoken narration ONLY, zero stage directions or speaker labels).\n"
             "2. 0-1.5s SHOCK HOOK: Direct 2nd-person visceral hook ('If you...', 'Right now inside your...', 'Never do this...') creating instant dread/curiosity.\n"
             "3. 4-BEAT RETENTION: Micro-cliffhanger escalation every ~5s using sensory visceral words (ripping, flooding, locking, crushing, burning, snapping).\n"
             "4. LOOP ENDING: End with a sharp cause->effect twist connecting cleanly back to the opening hook.\n"
@@ -197,7 +202,9 @@ def stage2_tts(s):
     py = setup_chatterbox_env()
     tts_runner = "/tmp/run_cb.py"
     code = (
-        "import json, re, numpy as np, soundfile as sf, torch\n"
+        "import json, os, re, numpy as np, soundfile as sf, torch\n"
+        "os.environ['HF_HOME']='/tmp/hf_cache'\n"
+        "os.environ['HF_HUB_CACHE']='/tmp/hf_cache/hub'\n"
         "from chatterbox.tts import ChatterboxTTS\n"
         "s = json.load(open('/tmp/script.json'))\n"
         "raw = re.split(r'(?<=[.!?])\\s+', s['script'].strip())\n"
@@ -206,7 +213,7 @@ def stage2_tts(s):
         "dev = 'cuda' if torch.cuda.is_available() else 'cpu'\n"
         "m = ChatterboxTTS.from_pretrained(device=dev)\n"
         "sr = int(m.sr)\n"
-        "gap = np.zeros(int(sr * 0.06), dtype=np.float32)\n"
+        "gap = np.zeros(int(sr * 0.05), dtype=np.float32)\n"
         "parts, chunks, cur = [], [], 0.0\n"
         "for txt in sents:\n"
         "    w = m.generate(txt, exaggeration=0.68, cfg_weight=0.45)\n"
@@ -216,7 +223,7 @@ def stage2_tts(s):
         "    dur = len(arr) / sr\n"
         "    parts.append(arr); parts.append(gap)\n"
         "    chunks.append({'text': txt, 'start': round(cur, 3), 'end': round(cur + dur, 3)})\n"
-        "    cur += dur + 0.06\n"
+        "    cur += dur + 0.05\n"
         "full = np.concatenate(parts) if parts else np.zeros(sr * 25, dtype=np.float32)\n"
         "mx = float(np.max(np.abs(full))) if len(full) else 1.0\n"
         "if mx > 0.001: full = full / mx * 0.92\n"
