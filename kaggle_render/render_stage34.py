@@ -1,5 +1,9 @@
-import gc, os, re, shutil, subprocess, sys
+import gc, glob, os, re, shutil, subprocess, sys
+import numpy as np
 import torch
+
+os.environ["HF_HOME"] = "/tmp/hf_cache"
+os.environ["HF_HUB_CACHE"] = "/tmp/hf_cache/hub"
 
 MED_STYLE = (
     "3D medical cutaway CGI animation, Zack D Films aesthetic, translucent matte human anatomy cross-section, "
@@ -36,30 +40,25 @@ def _ensure_wan_deps():
     if need:
         subprocess.run([sys.executable, "-m", "pip", "install", "-q"] + need, check=True)
 
-def _frames_to_mp4(frames, out_path, fps, target_dur):
-    w, h = frames[0].size
-    cmd = [
-        "ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps),
-        "-i", "-", "-stream_loop", "-1", "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1",
-        "-t", f"{target_dur:.3f}", "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p", out_path
-    ]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    for fr in frames:
-        proc.stdin.write(fr.convert("RGB").tobytes())
-    proc.stdin.close()
-    _, err = proc.communicate()
-    if proc.returncode != 0:
-        raise RuntimeError("FFmpeg frame write failed: " + err.decode("utf-8", errors="ignore")[-400:])
+def _to_pil(fr):
+    from PIL import Image
+    if isinstance(fr, Image.Image):
+        return fr.convert("RGB")
+    arr = np.asarray(fr)
+    if arr.dtype != np.uint8:
+        arr = np.clip(arr * 255.0 if arr.max() <= 1.05 else arr, 0, 255).astype(np.uint8)
+    return Image.fromarray(arr).convert("RGB")
 
 def _write_looped_mp4(frames, out_path, fps, target_dur):
+    pil_frames = [_to_pil(f) for f in frames]
+    w, h = pil_frames[0].size
     tmp = out_path + ".raw.mp4"
-    w, h = frames[0].size
     p = subprocess.Popen([
         "ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps),
         "-i", "-", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p", tmp
     ], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    for fr in frames:
-        p.stdin.write(fr.convert("RGB").tobytes())
+    for fr in pil_frames:
+        p.stdin.write(fr.tobytes())
     p.stdin.close()
     _, err = p.communicate()
     if p.returncode != 0:
@@ -81,7 +80,6 @@ def stage3_render(s, m):
     total_dur = max(20.0, float(m["duration"]))
     beat_dur = total_dur / len(vps)
 
-    from PIL import Image
     from transformers import CLIPVisionModelWithProjection
     from diffusers import StableDiffusionPipeline, AnimateDiffPipeline, MotionAdapter, DDIMScheduler
 
@@ -122,11 +120,14 @@ def stage3_render(s, m):
             num_frames=16,
             num_inference_steps=20,
             guidance_scale=7.5,
+            output_type="pil",
             generator=torch.Generator("cuda").manual_seed(100 + idx)
         ).frames[0]
         _write_looped_mp4(out, f"/tmp/clips/clip_{idx:02d}.mp4", fps=8, target_dur=beat_dur)
 
     del ad, adapter, img_enc
+    for d in glob.glob("/tmp/hf_cache/hub/models--*"):
+        shutil.rmtree(d, ignore_errors=True)
     gc.collect()
     torch.cuda.empty_cache()
 
@@ -156,12 +157,14 @@ def stage3_render(s, m):
                 num_frames=33,
                 num_inference_steps=22,
                 guidance_scale=5.5,
+                output_type="pil",
                 generator=torch.Generator("cuda").manual_seed(500 + idx)
             ).frames[0]
             _write_looped_mp4(frames, f"/tmp/clips/clip_{idx:02d}.mp4", fps=16, target_dur=beat_dur)
         del wan, vae
     except Exception as e:
         print("Wan2.1 hero upgrade fallback to AnimateDiff clips:", e)
+    shutil.rmtree("/tmp/hf_cache", ignore_errors=True)
     gc.collect()
     torch.cuda.empty_cache()
 
@@ -215,8 +218,7 @@ def stage4_assemble(s, m):
     tc = round(0.72 * total, 2)
     dip_s = max(0.5, round(tc - 0.28, 2))
     inputs = ["-i", m["wav"]]
-    vfilters = []
-    vconcat = []
+    vfilters, vconcat = [], []
     for i in range(12):
         inputs.extend(["-i", f"/tmp/clips/clip_{i:02d}.mp4"])
         vi = i + 1
@@ -228,28 +230,29 @@ def stage4_assemble(s, m):
         )
         vconcat.append(f"[v{i}]")
 
-    vchain = ";".join(vfilters) + ";" + "".join(vconcat) + f"concat=n=12:v=1:a=0[vcat];"
+    vchain = ";".join(vfilters) + ";" + "".join(vconcat) + "concat=n=12:v=1:a=0[vcat];"
     vchain += f"[vcat]format=rgb24,rgbashift=rh=12:bh=-12:enable='between(t,{tc},{tc+0.28:.2f})',format=yuv420p,ass=/tmp/subs.ass[vout]"
 
     sfx_src = [
-        f"aevalsrc='0.7*sin(2*PI*(95-60*t)*t)*exp(-7*t)':s=44100:d=0.50[sb0]",
+        "aevalsrc='0.7*sin(2*PI*(95-60*t)*t)*exp(-7*t)':s=44100:d=0.50[sb0]",
         f"anoisesrc=c=brown:r=44100:d={total:.3f},lowpass=f=130,volume=0.16[drone]",
-        f"aevalsrc='0.35*sin(2*PI*55*t)*max(0,sin(2*PI*(1.8+1.5*t)*t))':s=44100:d={total:.3f},atrim={0.40*total:.2f}:{0.72*total:.2f},adelay={int(0.40*total*1000)}|{int(0.40*total*1000)}[hb]",
-        f"anoisesrc=c=pink:r=44100:d=0.45,bandpass=f=750:w=400,volume=0.32,adelay={int(tc*1000)}|{int(tc*1000)}[sq]",
-        f"aevalsrc='0.28*sin(2*PI*3400*t)*exp(-2.8*t)':s=44100:d=1.20,adelay={int(tc*1000)}|{int(tc*1000)}[ring]"
+        f"aevalsrc='0.35*sin(2*PI*55*t)*max(0,sin(2*PI*(1.8+1.5*t)*t))':s=44100:d={total:.3f},atrim={0.40*total:.2f}:{0.72*total:.2f},asetpts=PTS-STARTPTS,adelay={int(0.40*total*1000)}:all=1[hb]",
+        f"anoisesrc=c=pink:r=44100:d=0.45,bandpass=f=750:w=400,volume=0.32,adelay={int(tc*1000)}:all=1[sq]",
+        f"anoisesrc=c=white:r=44100:d=0.14,bandpass=f=2200:w=1600,afade=t=out:st=0.02:d=0.12,volume=0.42,adelay={int(tc*1000)}:all=1[crk]",
+        f"aevalsrc='0.28*sin(2*PI*3400*t)*exp(-2.8*t)':s=44100:d=1.20,adelay={int(tc*1000)}:all=1[ring]"
     ]
-    sfx_tags = ["[sb0]", "[drone]", "[hb]", "[sq]", "[ring]"]
+    sfx_tags = ["[sb0]", "[drone]", "[hb]", "[sq]", "[crk]", "[ring]"]
     for k in range(1, 12):
         ms = int(k * beat * 1000)
-        sfx_src.append(f"anoisesrc=c=white:r=44100:d=0.18,bandpass=f=1200:w=800,afade=t=in:d=0.05,afade=t=out:st=0.08:d=0.10,volume=0.22,adelay={ms}|{ms}[w{k}]")
+        sfx_src.append(f"anoisesrc=c=white:r=44100:d=0.18,bandpass=f=1200:w=800,afade=t=in:d=0.05,afade=t=out:st=0.08:d=0.10,volume=0.22,adelay={ms}:all=1[w{k}]")
         sfx_tags.append(f"[w{k}]")
 
     n_sfx = len(sfx_tags)
     achain = (
         ";".join(sfx_src) + ";" +
         "".join(sfx_tags) + f"amix=inputs={n_sfx}:duration=longest:normalize=0,aformat=channel_layouts=stereo,volume='if(between(t,{dip_s},{tc}),0.05,1.0)':eval=frame[sfx];"
-        f"[0:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1.05[vo];"
-        f"[vo][sfx]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95,loudnorm=I=-14:TP=-1.5:LRA=7[aout]"
+        "[0:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1.05[vo];"
+        "[vo][sfx]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95,loudnorm=I=-14:TP=-1.5:LRA=7[aout]"
     )
 
     out_mp4 = "/kaggle/working/final_short.mp4"
