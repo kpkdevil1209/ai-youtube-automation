@@ -1,4 +1,4 @@
-import datetime, json, os, re, sys
+import datetime, json, os, pickle, re, sys
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
@@ -7,20 +7,25 @@ from googleapiclient.http import MediaFileUpload
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 
 def get_youtube_client():
-    tok_path = "token.json"
-    if not os.path.exists(tok_path):
-        raw = os.environ.get("YOUTUBE_TOKEN_JSON", "").strip()
-        if raw:
-            open(tok_path, "w", encoding="utf-8").write(raw)
-    if not os.path.exists(tok_path):
-        raise FileNotFoundError("Missing token.json / YOUTUBE_TOKEN_JSON secret")
-    creds = Credentials.from_authorized_user_file(tok_path, SCOPES)
-    if not creds.valid:
-        if creds.expired and creds.refresh_token:
+    creds = None
+    pkl_path = "/tmp/secret_token.pickle" if os.path.exists("/tmp/secret_token.pickle") else ("token.pickle" if os.path.exists("token.pickle") else None)
+    if pkl_path:
+        with open(pkl_path, "rb") as f:
+            creds = pickle.load(f)
+        if not creds.valid:
+            if creds.expired and creds.refresh_token:
+                creds.refresh(Request())
+                with open(pkl_path, "wb") as f:
+                    pickle.dump(creds, f)
+            else:
+                raise RuntimeError("token.pickle expired/revoked; regenerate fresh token.pickle locally")
+    elif os.path.exists("token.json"):
+        creds = Credentials.from_authorized_user_file("token.json", SCOPES)
+        if not creds.valid and creds.expired and creds.refresh_token:
             creds.refresh(Request())
-            open(tok_path, "w", encoding="utf-8").write(creds.to_json())
-        else:
-            raise RuntimeError("YouTube OAuth token expired or invalid; re-authorize token.json")
+            open("token.json", "w", encoding="utf-8").write(creds.to_json())
+    else:
+        raise FileNotFoundError("Missing TOKEN_PICKLE secret or token.pickle file")
     return build("youtube", "v3", credentials=creds)
 
 def load_meta():
