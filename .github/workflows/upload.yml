@@ -24,8 +24,8 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-          pip install -q kaggle google-api-python-client google-auth-oauthlib google-auth-httplib2
-          rm -f final_*.mp4 *.log upload_meta.json
+          pip install -q kaggle six google-api-python-client google-auth-oauthlib google-auth-httplib2
+          rm -f final_*.mp4 *.log upload_meta.json /tmp/secret_token.pickle
 
       - name: Configure Kaggle Credentials
         env:
@@ -56,7 +56,6 @@ jobs:
           done
 
       - name: Push & Poll Kaggle T4 Kernel (Auto Slug Switch)
-        id: kaggle_run
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
         run: |
@@ -115,7 +114,7 @@ jobs:
                 tail -n 100 *.log 2>/dev/null || true
                 exit 1
               fi
-              mv "$FOUND" final_output.mp4
+              [ "$FOUND" != "./final_output.mp4" ] && mv "$FOUND" final_output.mp4
               exit 0
             fi
             if echo "$ST" | grep -qiE "ERROR|CANCEL_ACKNOWLEDGED"; then
@@ -130,10 +129,18 @@ jobs:
       - name: Run QA Guard
         run: python3 qa_guard_agent.py
 
-      - name: Upload Private Short to YouTube
+      - name: Decode token.pickle & Upload Private Short
         env:
-          YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
-        run: python3 upload_video.py
+          TP1: ${{ secrets.TOKEN_PICKLE }}
+          TP2: ${{ secrets.YOUTUBE_TOKEN_PICKLE }}
+        run: |
+          if [ -n "$TP1" ]; then
+            printf '%s' "$TP1" | tr -d '\r\n ' | base64 -d > /tmp/secret_token.pickle
+          elif [ -n "$TP2" ]; then
+            printf '%s' "$TP2" | tr -d '\r\n ' | base64 -d > /tmp/secret_token.pickle
+          fi
+          python3 upload_video.py
+          rm -f /tmp/secret_token.pickle
 
       - name: Commit Updated History
         run: |
