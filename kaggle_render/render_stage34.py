@@ -1,178 +1,267 @@
-import os, re, gc, glob, shutil, subprocess, torch
-from diffusers import StableDiffusionPipeline, AnimateDiffPipeline, MotionAdapter, EulerDiscreteScheduler
-from diffusers.utils import export_to_video
-from transformers import CLIPVisionModelWithProjection
-from huggingface_hub import hf_hub_download
-from safetensors.torch import load_file
+import gc, os, re, shutil, subprocess, sys
+import torch
 
-BASE = "emilianJR/epiCRealism"
-STYLE = "Realistic 3D medical animation, clean volumetric studio lighting, octane render, scientific CGI, sharp focus"
-MED_STYLE = "3d medical animation style, translucent human tissue X-ray cutaway, intricate biological structures, subsurface scattering, glowing internal pathways, soft volumetric studio lighting, octane render, scientific accuracy, cinematic depth of field"
-NEG = "child, kid, baby, boy, detached legs, monster, smile, laughing, deformed limbs, grotesque gore, flat lighting, changing hair, cartoon, 2d, anime, text, watermark, blurry"
-CHAR = "30-year-old bald adult man in gray crewneck t-shirt, realistic 3D medical animation character, neutral studio background, centered single subject, solo"
-SCALES = [
-    "extreme dramatic shock close-up face, intense rim light",
-    "macro translucent X-ray cross-section cutaway",
-    "tight over-the-shoulder panic reaction shot",
-    "microscopic cellular level close-up view",
-    "translucent internal organ X-ray cutaway",
-    "low angle tilted high-tension portrait",
-    "deep internal anatomical macro zoom",
-    "tight side-profile sweating distress shot",
-    "extreme dramatic X-ray shock climax view",
-    "microscopic tissue reaction close-up",
-    "translucent upper-body system reaction shot",
-    "front medium tension shot matching opening frame",
-]
-INT_RE = re.compile(r"\b(inside|x-ray|cutaway|microscop|organ|cell|vein|arter|nerve|muscle|bone|tissue|gland|blood|heart|brain|lung|stomach|liver|kidney|spine|throat|ear|eye|vessel|cornea|sinus|vertebra|esophagus|intestine|capillary|bacteria|acid)\b", re.I)
-
-def _mood(t):
-    s = t.lower()
-    if any(k in s for k in ("panic", "terrify", "kill", "die", "stop", "fail", "burst", "ruptur", "explod", "fatal")):
-        return "panicked wide-eyed terrified face, sweating forehead, open gasp"
-    if any(k in s for k in ("pain", "ache", "burn", "tear", "snap", "crack", "hurt", "cramp", "pressure", "swell")):
-        return "painful grimacing face, clenched jaw, sweating temples, tense neck"
-    if any(k in s for k in ("shock", "sudden", "weird", "strange", "dizzy", "ring", "spiral", "worst")):
-        return "shocked frowning face, raised eyebrows, tense worried stare"
-    if any(k in s for k in ("collapse", "weak", "fade", "tired", "pale", "slow", "numb")):
-        return "exhausted pale face, drooping eyelids, strained breathing"
-    return "serious tense alert face, focused wide eyes"
-
-def _p(sp, vp, i, force_int=False):
-    raw = str(vp or sp).strip()
-    tag_int = raw.upper().startswith("[INT]")
-    clean_vp = re.sub(r"^\[(INT|EXT)\]\s*", "", raw, flags=re.I)
-    comb = f"{sp} {clean_vp}"
-    sc = SCALES[i % len(SCALES)]
-    if force_int or tag_int or INT_RE.search(comb):
-        subj = re.sub(r"[^a-zA-Z0-9 ,.-]", "", clean_vp or sp)[:85]
-        return f"{sc}, {subj}, {MED_STYLE}", True
-    act = re.sub(r"[^a-zA-Z0-9 ,.-]", "", clean_vp or sp)[:75]
-    return f"{CHAR}, {_mood(comb)}, {sc}, {act}, {STYLE}", False
-
-def _clr():
-    gc.collect()
-    if torch.cuda.is_available(): torch.cuda.empty_cache()
+MED_STYLE = (
+    "3D medical cutaway CGI animation, Zack D Films aesthetic, translucent matte human anatomy cross-section, "
+    "glistening wet internal tissues, volumetric subsurface scattering, dark teal studio rim lighting, macro lens, ultra detailed"
+)
+EXT_STYLE = (
+    "3D stylized semi-realistic character animation, Zack D Films aesthetic, expressive young adult character, "
+    "dramatic studio rim lighting, crisp subsurface skin, 8k Unreal Engine 5 render"
+)
+NEG = "blurry, watermark, text, logo, extra limbs, distorted anatomy, flat 2d cartoon, low resolution, jpeg artifacts"
+INT_RE = re.compile(
+    r"(organ|heart|lung|brain|stomach|liver|kidney|vessel|artery|vein|nerve|cell|blood|muscle|bone|tissue|"
+    r"anatomy|inside|internal|cutaway|microscop|esophagus|trachea|gut|intestine|spine|skull|rib|eye|ear|tooth|membrane)",
+    re.I
+)
 
 def _opt(p):
-    if hasattr(p, "enable_vae_slicing"): p.enable_vae_slicing()
-    elif hasattr(getattr(p, "vae", None), "enable_slicing"): p.vae.enable_slicing()
-    if hasattr(p, "enable_vae_tiling"): p.enable_vae_tiling()
-    elif hasattr(getattr(p, "vae", None), "enable_tiling"): p.vae.enable_tiling()
+    for m in ("enable_vae_slicing", "enable_vae_tiling"):
+        if hasattr(p, m):
+            getattr(p, m)()
+    v = getattr(p, "vae", None)
+    if v is not None:
+        for m in ("enable_slicing", "enable_tiling"):
+            if hasattr(v, m):
+                getattr(v, m)()
 
-def stage3_render(s, m=None, *args, **kwargs):
+def _ensure_wan_deps():
+    need = []
+    for pkg in ("ftfy", "sentencepiece"):
+        try:
+            __import__(pkg)
+        except ImportError:
+            need.append(pkg)
+    if need:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q"] + need, check=True)
+
+def _frames_to_mp4(frames, out_path, fps, target_dur):
+    w, h = frames[0].size
+    cmd = [
+        "ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps),
+        "-i", "-", "-stream_loop", "-1", "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1",
+        "-t", f"{target_dur:.3f}", "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p", out_path
+    ]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    for fr in frames:
+        proc.stdin.write(fr.convert("RGB").tobytes())
+    proc.stdin.close()
+    _, err = proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError("FFmpeg frame write failed: " + err.decode("utf-8", errors="ignore")[-400:])
+
+def _write_looped_mp4(frames, out_path, fps, target_dur):
+    tmp = out_path + ".raw.mp4"
+    w, h = frames[0].size
+    p = subprocess.Popen([
+        "ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps),
+        "-i", "-", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p", tmp
+    ], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    for fr in frames:
+        p.stdin.write(fr.convert("RGB").tobytes())
+    p.stdin.close()
+    _, err = p.communicate()
+    if p.returncode != 0:
+        raise RuntimeError(err.decode("utf-8", errors="ignore")[-400:])
+    subprocess.run([
+        "ffmpeg", "-y", "-stream_loop", "-1", "-i", tmp, "-t", f"{target_dur:.3f}",
+        "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=24",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "19", "-pix_fmt", "yuv420p", out_path
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if os.path.exists(tmp):
+        os.remove(tmp)
+
+def _is_internal(p_str):
+    return p_str.strip().startswith("[INT]") or (not p_str.strip().startswith("[EXT]") and bool(INT_RE.search(p_str)))
+
+def stage3_render(s, m):
     os.makedirs("/tmp/clips", exist_ok=True)
-    sd = s if isinstance(s, dict) else {"visual_prompts": s}
-    md = m if isinstance(m, dict) else {}
-    vps = list(sd.get("visual_prompts") or sd.get("prompts") or sd.get("beats") or [])[:12]
-    sc_raw = sd.get("script", "")
-    words = re.sub(r"\b(S\d+|Narrator|[MF]):", "", " ".join(sc_raw) if isinstance(sc_raw, list) else str(sc_raw)).split()
-    step = max(1, len(words) // 12)
-    while len(vps) < 12: vps.append(vps[-1] if vps else "[INT] translucent human anatomy reacting")
-    hs = set(sd.get("hero_shots") or sd.get("hs") or md.get("hs") or [1, 4, 8])
-    prms = [_p(" ".join(words[i * step:(i + 1) * step]), str(vps[i]), i, i in hs) for i in range(12)]
-    clips = [f"/tmp/clips/c{i}.mp4" for i in range(12)]
+    vps = s["visual_prompts"][:12]
+    total_dur = max(20.0, float(m["duration"]))
+    beat_dur = total_dur / len(vps)
 
-    sp = StableDiffusionPipeline.from_pretrained(BASE, torch_dtype=torch.float16, safety_checker=None, requires_safety_checker=False).to("cuda")
-    ref = sp(f"{CHAR}, front portrait, neutral face, {STYLE}", negative_prompt=NEG, width=512, height=512, num_inference_steps=20, generator=torch.Generator("cuda").manual_seed(42)).images[0]
-    ref.save("/tmp/char_ref.png"); del sp; _clr()
+    from PIL import Image
+    from transformers import CLIPVisionModelWithProjection
+    from diffusers import StableDiffusionPipeline, AnimateDiffPipeline, MotionAdapter, DDIMScheduler
 
-    wp = None
+    sd = StableDiffusionPipeline.from_pretrained("emilianJR/epiCRealism", safety_checker=None, torch_dtype=torch.float16).to("cuda")
+    _opt(sd)
+    ref_prompt = f"{EXT_STYLE}, clean front-quarter portrait of a young adult male wearing plain dark grey t-shirt, neutral studio background"
+    ref_img = sd(ref_prompt, negative_prompt=NEG, width=512, height=768, num_inference_steps=24, generator=torch.Generator("cuda").manual_seed(777)).images[0]
+    ref_img.save("/tmp/char_ref.png")
+    del sd
+    gc.collect()
+    torch.cuda.empty_cache()
+
+    img_enc = CLIPVisionModelWithProjection.from_pretrained("h94/IP-Adapter", subfolder="models/image_encoder", torch_dtype=torch.float16)
     try:
-        from diffusers import WanPipeline, AutoencoderKLWan
-        w_vae = AutoencoderKLWan.from_pretrained("Wan-AI/Wan2.1-T2V-1.3B-Diffusers", subfolder="vae", torch_dtype=torch.float32)
-        wp = WanPipeline.from_pretrained("Wan-AI/Wan2.1-T2V-1.3B-Diffusers", vae=w_vae, torch_dtype=torch.float16)
-        _opt(wp); wp.enable_model_cpu_offload()
-        for i in sorted(hs):
-            if i < 12 and prms[i][1]:
-                fr = wp(prompt=prms[i][0], negative_prompt=NEG, height=480, width=480, num_frames=25, num_inference_steps=12, guidance_scale=5.0).frames[0]
-                export_to_video(fr, clips[i], fps=12)
+        adapter = MotionAdapter.from_pretrained("guoyww/animatediff-motion-adapter-v1-5-3", torch_dtype=torch.float16)
+    except Exception:
+        adapter = MotionAdapter.from_pretrained("guoyww/animatediff-motion-adapter-v1-5-2", torch_dtype=torch.float16)
+
+    ad = AnimateDiffPipeline.from_pretrained("emilianJR/epiCRealism", motion_adapter=adapter, image_encoder=img_enc, torch_dtype=torch.float16)
+    ad.safety_checker = None
+    ad.scheduler = DDIMScheduler.from_config(ad.scheduler.config, beta_schedule="linear", steps_offset=1, clip_sample=False)
+    ad.to("cuda")
+    ad.load_ip_adapter("h94/IP-Adapter", subfolder="models", weight_name="ip-adapter_sd15.safetensors")
+    ad.to("cuda")
+    _opt(ad)
+
+    for idx, raw_p in enumerate(vps):
+        internal = _is_internal(raw_p)
+        clean_p = re.sub(r"^\[(EXT|INT)\]\s*", "", raw_p).strip()
+        style = MED_STYLE if internal else EXT_STYLE
+        ad.set_ip_adapter_scale(0.0 if internal else 0.62)
+        out = ad(
+            prompt=f"{style}, {clean_p}",
+            negative_prompt=NEG,
+            ip_adapter_image=ref_img,
+            width=512,
+            height=768,
+            num_frames=16,
+            num_inference_steps=20,
+            guidance_scale=7.5,
+            generator=torch.Generator("cuda").manual_seed(100 + idx)
+        ).frames[0]
+        _write_looped_mp4(out, f"/tmp/clips/clip_{idx:02d}.mp4", fps=8, target_dur=beat_dur)
+
+    del ad, adapter, img_enc
+    gc.collect()
+    torch.cuda.empty_cache()
+
+    try:
+        _ensure_wan_deps()
+        from diffusers import AutoencoderKLWan, WanPipeline
+        from diffusers.schedulers.scheduling_unipc_multistep import UniPCMultistepScheduler
+        wan_id = "Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
+        vae = AutoencoderKLWan.from_pretrained(wan_id, subfolder="vae", torch_dtype=torch.float32)
+        wan = WanPipeline.from_pretrained(wan_id, vae=vae, torch_dtype=torch.float16)
+        wan.scheduler = UniPCMultistepScheduler.from_config(wan.scheduler.config, flow_shift=3.0)
+        _opt(wan)
+        wan.enable_model_cpu_offload()
+        int_idxs = [i for i, p in enumerate(vps) if _is_internal(p)]
+        hero_idxs = [0]
+        for cand in (int_idxs[len(int_idxs)//2:] if int_idxs else [6, 9]):
+            if cand not in hero_idxs and len(hero_idxs) < 3:
+                hero_idxs.append(cand)
+        for idx in hero_idxs:
+            clean_p = re.sub(r"^\[(EXT|INT)\]\s*", "", vps[idx]).strip()
+            style = MED_STYLE if _is_internal(vps[idx]) else EXT_STYLE
+            frames = wan(
+                prompt=f"{style}, {clean_p}",
+                negative_prompt=NEG,
+                width=480,
+                height=832,
+                num_frames=33,
+                num_inference_steps=22,
+                guidance_scale=5.5,
+                generator=torch.Generator("cuda").manual_seed(500 + idx)
+            ).frames[0]
+            _write_looped_mp4(frames, f"/tmp/clips/clip_{idx:02d}.mp4", fps=16, target_dur=beat_dur)
+        del wan, vae
     except Exception as e:
-        print("Wan fallback:", e)
-    finally:
-        if wp is not None: del wp
-        _clr()
+        print("Wan2.1 hero upgrade fallback to AnimateDiff clips:", e)
+    gc.collect()
+    torch.cuda.empty_cache()
 
-    enc = CLIPVisionModelWithProjection.from_pretrained("h94/IP-Adapter", subfolder="models/image_encoder", torch_dtype=torch.float16)
-    ad = MotionAdapter()
-    ad.load_state_dict(load_file(hf_hub_download("ByteDance/AnimateDiff-Lightning", "animatediff_lightning_8step_diffusers.safetensors"), device="cpu"))
-    ad = ad.to(torch.float16)
-    pipe = AnimateDiffPipeline.from_pretrained(BASE, motion_adapter=ad, image_encoder=enc, torch_dtype=torch.float16).to("cuda")
-    pipe.scheduler = EulerDiscreteScheduler.from_config(pipe.scheduler.config, timestep_spacing="trailing", beta_schedule="linear")
-    if hasattr(pipe, "safety_checker"): pipe.safety_checker = None
-    pipe.load_ip_adapter("h94/IP-Adapter", subfolder="models", weight_name="ip-adapter_sd15.safetensors")
-    pipe = pipe.to("cuda"); _opt(pipe)
+def _ass_time(sec):
+    sec = max(0.0, float(sec))
+    h = int(sec // 3600)
+    m = int((sec % 3600) // 60)
+    s = sec % 60.0
+    return f"{h}:{m:02d}:{s:05.2f}"
+
+def _ass_esc(t):
+    return t.replace("\\", "").replace("{", "(").replace("}", ")").strip()
+
+def _build_ass(s, m):
+    lines = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        "PlayResX: 1080",
+        "PlayResY: 1920",
+        "WrapStyle: 2",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        "Style: Default,DejaVu Sans,84,&H00FFFFFF,&H0000FFFF,&H00000000,&H90000000,-1,0,0,0,100,100,0,0,1,6,2,2,50,50,360,1",
+        "Style: Hook,DejaVu Sans,76,&H0000FFFF,&H0000FFFF,&H00000000,&HC8000000,-1,0,0,0,100,100,0,0,3,14,0,8,40,40,170,1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
+    ]
+    hb = _ass_esc(s.get("hook_banner", "INSIDE YOUR BODY"))
+    lines.append(f"Dialogue: 1,0:00:00.00,0:00:01.85,Hook,,0,0,0,,{{\\fad(80,150)}}{hb}")
+    for ch in m["chunks"]:
+        words = _ass_esc(ch["text"]).split()
+        if not words:
+            continue
+        st, en = float(ch["start"]), float(ch["end"])
+        span = max(0.25, en - st)
+        groups = [words[i:i+3] for i in range(0, len(words), 3)]
+        step = span / len(groups)
+        for gi, grp in enumerate(groups):
+            gs = st + gi * step
+            ge = st + (gi + 1) * step
+            txt = " ".join(grp).upper()
+            lines.append(f"Dialogue: 0,{_ass_time(gs)},{_ass_time(ge)},Default,,0,0,0,,{{\\t(0,80,\\fscx112\\fscy112)\\t(80,180,\\fscx100\\fscy100)}}{txt}")
+    open("/tmp/subs.ass", "w", encoding="utf-8").write("\n".join(lines))
+
+def stage4_assemble(s, m):
+    _build_ass(s, m)
+    total = max(20.0, float(m["duration"]))
+    beat = total / 12.0
+    tc = round(0.72 * total, 2)
+    dip_s = max(0.5, round(tc - 0.28, 2))
+    inputs = ["-i", m["wav"]]
+    vfilters = []
+    vconcat = []
     for i in range(12):
-        if os.path.exists(clips[i]) and os.path.getsize(clips[i]) > 1000: continue
-        pipe.set_ip_adapter_scale(0.0 if prms[i][1] else 0.62)
-        fr = pipe(prompt=prms[i][0], negative_prompt=NEG, ip_adapter_image=ref, num_frames=16, height=672, width=384, num_inference_steps=8, guidance_scale=1.5).frames[0]
-        export_to_video(fr, clips[i], fps=8)
-    del pipe, enc, ad; _clr()
-    return clips
+        inputs.extend(["-i", f"/tmp/clips/clip_{i:02d}.mp4"])
+        vi = i + 1
+        expr = f"(1+0.10*t/{beat:.3f})" if i % 2 == 0 else f"max(1.0,1.10-0.10*t/{beat:.3f})"
+        flash = ",fade=t=in:st=0:d=0.14:color=white" if i == 0 else ""
+        vfilters.append(
+            f"[{vi}:v]scale=w='trunc(1080*{expr}/2)*2':h='trunc(1920*{expr}/2)*2':eval=frame,"
+            f"crop=1080:1920,setsar=1{flash}[v{i}]"
+        )
+        vconcat.append(f"[v{i}]")
 
-def _ts(x):
-    return f"{int(x//3600)}:{int((x%3600)//60):02d}:{x%60:05.2f}"
+    vchain = ";".join(vfilters) + ";" + "".join(vconcat) + f"concat=n=12:v=1:a=0[vcat];"
+    vchain += f"[vcat]format=rgb24,rgbashift=rh=12:bh=-12:enable='between(t,{tc},{tc+0.28:.2f})',format=yuv420p,ass=/tmp/subs.ass[vout]"
 
-def _ass(sd, md, D):
-    hdr = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: Cap,DejaVu Sans,78,&H00FFFFFF,&H00000000,&H90000000,-1,0,0,0,100,100,0,0,1,6,3,2,50,50,290,1\nStyle: Hook,DejaVu Sans,68,&H0000FFFF,&H00000000,&HC0000000,-1,0,0,0,100,100,0,0,1,6,3,8,45,45,165,1\n\n[Events]\nFormat: Layer,Start,End,Style,Text\n"
-    raw = md.get("chunks") if isinstance(md, dict) else None
-    rows = [(float(c["start"]), float(c["end"]), str(c["text"]).strip()) for c in raw] if raw else []
-    if not rows:
-        sc = sd.get("script", "")
-        w = re.sub(r"\b(S\d+|Narrator|[MF]):", "", " ".join(sc) if isinstance(sc, list) else str(sc)).split()
-        segs = [" ".join(w[i:i + 3]) for i in range(0, len(w), 3)] or ["Silent Signal"]
-        st = D / len(segs); rows = [(i * st, (i + 1) * st, g) for i, g in enumerate(segs)]
-    lines = []
-    hw = re.sub(r"#\w+|[{}\\\r\n]", "", str(sd.get("title") or sd.get("topic") or "")).upper().split()[:5]
-    if hw: lines.append(f"Dialogue: 0,0:00:00.00,0:00:01.80,Hook,{{\\fad(0,250)}}{' '.join(hw)}")
-    for t0, t1, txt in rows:
-        ws = re.sub(r"[{}\\\r\n]", " ", txt).split()
-        groups = [ws[k:k + 3] for k in range(0, len(ws), 3)] or [ws]
-        dt = max(0.15, (t1 - t0)) / len(groups)
-        for j, grp in enumerate(groups):
-            g0 = max(0.0, min(D - 0.15, t0 + j * dt)); g1 = max(g0 + 0.12, min(D, t0 + (j + 1) * dt))
-            st_txt = " ".join((f"{{\\c&H00FFFF00&}}{w}{{\\c&H00FFFFFF&}}" if re.search(r"\d|heart|blood|brain|lung|ear|bone|nerve|vein|death|dead", w, re.I) else f"{{\\c&H0000FFFF&}}{w}{{\\c&H00FFFFFF&}}" if len(w) > 5 else w) for w in grp)
-            lines.append(f"Dialogue: 0,{_ts(g0)},{_ts(g1)},Cap,{st_txt}")
-    open("/tmp/cap.ass", "w", encoding="utf-8").write(hdr + "\n".join(lines) + "\n")
+    sfx_src = [
+        f"aevalsrc='0.7*sin(2*PI*(95-60*t)*t)*exp(-7*t)':s=44100:d=0.50[sb0]",
+        f"anoisesrc=c=brown:r=44100:d={total:.3f},lowpass=f=130,volume=0.16[drone]",
+        f"aevalsrc='0.35*sin(2*PI*55*t)*max(0,sin(2*PI*(1.8+1.5*t)*t))':s=44100:d={total:.3f},atrim={0.40*total:.2f}:{0.72*total:.2f},adelay={int(0.40*total*1000)}|{int(0.40*total*1000)}[hb]",
+        f"anoisesrc=c=pink:r=44100:d=0.45,bandpass=f=750:w=400,volume=0.32,adelay={int(tc*1000)}|{int(tc*1000)}[sq]",
+        f"aevalsrc='0.28*sin(2*PI*3400*t)*exp(-2.8*t)':s=44100:d=1.20,adelay={int(tc*1000)}|{int(tc*1000)}[ring]"
+    ]
+    sfx_tags = ["[sb0]", "[drone]", "[hb]", "[sq]", "[ring]"]
+    for k in range(1, 12):
+        ms = int(k * beat * 1000)
+        sfx_src.append(f"anoisesrc=c=white:r=44100:d=0.18,bandpass=f=1200:w=800,afade=t=in:d=0.05,afade=t=out:st=0.08:d=0.10,volume=0.22,adelay={ms}|{ms}[w{k}]")
+        sfx_tags.append(f"[w{k}]")
 
-def stage4_assemble(s, m=None, *args, **kwargs):
-    sd = s if isinstance(s, dict) else {}; md = m if isinstance(m, dict) else {}
-    wavs = [v for v in md.values() if isinstance(v, str) and v.endswith(".wav") and os.path.exists(v)]
-    cands = wavs or sorted(glob.glob("/tmp/*.wav") + glob.glob("*.wav"), key=os.path.getmtime, reverse=True)
-    if not cands: raise RuntimeError("No voice WAV found")
-    wav = cands[0]
-    out = md.get("out") or sd.get("out") or ("/kaggle/working/final_short.mp4" if os.path.isdir("/kaggle/working") else "final_short.mp4")
-    D = max(1.0, float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nk=1:nw=1", wav]).decode().strip()))
-    clips = [f"/tmp/clips/c{i}.mp4" for i in range(12)]
-    valid = [c for c in clips if os.path.exists(c) and os.path.getsize(c) > 1000]
-    if not valid: raise RuntimeError("No clips rendered")
-    for c in clips:
-        if not (os.path.exists(c) and os.path.getsize(c) > 1000): shutil.copy(valid[0], c)
-    _ass(sd, md, D)
-    cd = D / 12.0; fc = []
-    for i in range(12):
-        if i == 0: ef = "fade=t=in:st=0:d=0.14:color=white,scale=w='trunc(iw*(1+0.32*min(t/0.40,1))/2)*2':h='trunc(ih*(1+0.32*min(t/0.40,1))/2)*2':eval=frame,crop=1080:1920,"
-        elif i == 8: ef = "format=rgba,rgbashift=rh=-8:bh=8,format=yuv420p,"
-        elif i % 2 == 0: ef = "scale=w='trunc(iw*(1+0.08*min(t/2.5,1))/2)*2':h='trunc(ih*(1+0.08*min(t/2.5,1))/2)*2':eval=frame,crop=1080:1920,"
-        else: ef = ""
-        fc.append(f"[{i}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,{ef}fps=30,tpad=stop_mode=clone:stop_duration=4,trim=duration={cd:.3f},setpts=PTS-STARTPTS[v{i}]")
-    fc.append("".join(f"[v{i}]" for i in range(12)) + "concat=n=12:v=1:a=0[vc];[vc]drawbox=x=0:y=0:w=1080:h=240:color=black@0.42:t=fill,ass=/tmp/cap.ass,format=yuv420p[vout]")
-    t8 = round(8 * cd, 3)
-    fc.append(f"[12:a]volume=enable='between(t,{max(0,t8-0.28):.3f},{t8:.3f})':volume=0.04,apad=pad_dur=0.10,atrim=duration={D:.3f},asetpts=PTS-STARTPTS,aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[va]")
-    st = ["[b0]", "[boom]", "[hb1]", "[hb2]", "[liq]", "[crk]", "[rng]"]
-    fc.append(f"aevalsrc=exprs='0.06*sin(2*PI*55*t)':s=44100:d={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[b0]")
-    fc.append(f"aevalsrc=exprs='0.45*exp(-7*t)*sin(2*PI*65*t)':s=44100:d=0.45,apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[boom]")
-    fc.append(f"aevalsrc=exprs='0.22*lt(mod(t,0.9),0.12)*sin(2*PI*62*t)':s=44100:d={D*0.5:.3f},apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[hb1]")
-    fc.append(f"aevalsrc=exprs='0.32*lt(mod(t,0.45),0.10)*sin(2*PI*72*t)':s=44100:d={D*0.5:.3f},adelay={max(1,int(D*500))},apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[hb2]")
-    fc.append(f"anoisesrc=c=pink:a=0.18:d={D:.3f}:r=44100,lowpass=f=480,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[liq]")
-    fc.append(f"anoisesrc=c=white:a=0.48:d=0.12:r=44100,bandpass=f=1800:width_type=h:width=900,adelay={max(1,int(4*cd*1000))},apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[crk]")
-    fc.append(f"aevalsrc=exprs='0.04*sin(2*PI*3400*t)':s=44100:d=2.5,afade=t=in:d=0.3,afade=t=out:st=1.7:d=0.8,adelay={max(1,int(5*cd*1000))},apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[rng]")
-    for i in range(1, 12):
-        st.append(f"[w{i}]")
-        fc.append(f"anoisesrc=c=pink:a=0.28:d=0.16:r=44100,bandpass=f=900:width_type=h:width=600,afade=t=out:st=0:d=0.16,adelay={max(1,int(i*cd*1000))},apad=whole_dur={D:.3f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=mono[w{i}]")
-    fc.append("".join(st) + f"amix=inputs={len(st)}:duration=first:normalize=0[sfx];[va][sfx]amix=inputs=2:duration=first:normalize=0,acompressor=threshold=0.126:ratio=3:attack=5:release=100,loudnorm=I=-16:TP=-1.5,aresample=44100,aformat=channel_layouts=stereo[aout]")
-    open("/tmp/fc.txt", "w", encoding="utf-8").write(";\n".join(fc))
-    cmd = ["ffmpeg", "-y"] + sum([["-i", c] for c in clips], []) + ["-i", wav, "-filter_complex_script", "/tmp/fc.txt", "-map", "[vout]", "-map", "[aout]", "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-shortest", out]
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0: print(res.stderr[-800:]); raise RuntimeError("Stage 4 failed")
-    return out
+    n_sfx = len(sfx_tags)
+    achain = (
+        ";".join(sfx_src) + ";" +
+        "".join(sfx_tags) + f"amix=inputs={n_sfx}:duration=longest:normalize=0,aformat=channel_layouts=stereo,volume='if(between(t,{dip_s},{tc}),0.05,1.0)':eval=frame[sfx];"
+        f"[0:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1.05[vo];"
+        f"[vo][sfx]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95,loudnorm=I=-14:TP=-1.5:LRA=7[aout]"
+    )
+
+    out_mp4 = "/kaggle/working/final_short.mp4"
+    cmd = [
+        "ffmpeg", "-y", *inputs,
+        "-filter_complex", vchain + ";" + achain,
+        "-map", "[vout]", "-map", "[aout]",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "19", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "44100",
+        "-t", f"{total:.3f}", out_mp4
+    ]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if res.returncode != 0:
+        raise RuntimeError("Stage 4 FFmpeg failed:\n" + res.stderr.decode("utf-8", errors="ignore")[-800:])
+    print("Stage 4 Output OK:", out_mp4, os.path.getsize(out_mp4))
