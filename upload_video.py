@@ -1,59 +1,116 @@
-import os, re, json, base64, pickle
-from datetime import datetime, timezone
+import datetime, json, os, re, sys
 from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
-def load_creds():
-    raw = os.environ.get("YOUTUBE_TOKEN_PICKLE", "").strip()
-    if not raw: raise RuntimeError("YOUTUBE_TOKEN_PICKLE missing")
-    creds = pickle.loads(base64.b64decode(raw))
-    if creds.expired and creds.refresh_token: creds.refresh(Request())
-    return creds
+SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 
-def load_json(path, default):
-    if os.path.exists(path):
-        try: return json.load(open(path, encoding="utf-8"))
-        except Exception: pass
-    return default
+def get_youtube_client():
+    tok_path = "token.json"
+    if not os.path.exists(tok_path):
+        raw = os.environ.get("YOUTUBE_TOKEN_JSON", "").strip()
+        if raw:
+            open(tok_path, "w", encoding="utf-8").write(raw)
+    if not os.path.exists(tok_path):
+        raise FileNotFoundError("Missing token.json / YOUTUBE_TOKEN_JSON secret")
+    creds = Credentials.from_authorized_user_file(tok_path, SCOPES)
+    if not creds.valid:
+        if creds.expired and creds.refresh_token:
+            creds.refresh(Request())
+            open(tok_path, "w", encoding="utf-8").write(creds.to_json())
+        else:
+            raise RuntimeError("YouTube OAuth token expired or invalid; re-authorize token.json")
+    return build("youtube", "v3", credentials=creds)
+
+def load_meta():
+    if os.path.exists("upload_meta.json"):
+        return json.load(open("upload_meta.json", "r", encoding="utf-8"))
+    return {
+        "episode": 1,
+        "topic": "Inside The Human Body",
+        "title": "What Happens Inside Your Body",
+        "question": "Did you know your body does this automatically?",
+        "tags": ["anatomy", "humanbody", "3danimation", "science", "medicalfacts"]
+    }
+
+def build_tags(raw_tags):
+    base = ["anatomy", "human body", "3d animation", "medical facts", "science shorts"]
+    seen, out, total_len = set(), [], 0
+    for t in list(raw_tags or []) + base:
+        t = re.sub(r"[^a-zA-Z0-9 ]", "", str(t)).strip()
+        if not t or t.lower() in seen:
+            continue
+        if total_len + len(t) + 2 > 440:
+            break
+        seen.add(t.lower())
+        out.append(t)
+        total_len += len(t) + 2
+    return out
 
 def main():
-    vpath = next((f for f in ("final_output.mp4", "final_short.mp4", "final_video.mp4") if os.path.exists(f)), None)
-    if not vpath: raise RuntimeError("No output mp4 found")
-    sc = load_json("current_script.json", {})
-    up = load_json("uploaded_videos.json", [])
-    ep = len(up) + 1
-    title = re.sub(r"#shorts?\b", "", str(sc.get("title") or sc.get("topic") or "What Happens Inside Your Body"), flags=re.I).strip(" -|")[:72] or "What Happens Inside Your Body"
-    raw_desc = str(sc.get("description") or sc.get("topic") or title).strip()
-    desc = f"Body Anomaly File #{ep:03d} — {raw_desc}"
-    if "#shorts" not in desc.lower(): desc += "\n\n#Shorts #Science #Anatomy #WhatIf #3DAnimation"
-    tags = [str(t).strip("#") for t in (sc.get("tags") or ["shorts", "science", "anatomy", "whatif", "humanbody", "3danimation"])][:15]
+    vid = next((p for p in ("final_output.mp4", "final_short.mp4", "final_video.mp4") if os.path.exists(p)), None)
+    if not vid:
+        raise FileNotFoundError("Missing final video for upload")
 
-    yt = build("youtube", "v3", credentials=load_creds())
+    meta = load_meta()
+    ep = int(meta.get("episode", 1))
+    clean_title = re.sub(r"#shorts\b", "", str(meta.get("title", "Body Anomaly")), flags=re.I).strip()[:92]
+    question = str(meta.get("question", "What shocked you most?")).strip()
+    desc = (
+        f"Body Anomaly File #{ep:03d}\n\n"
+        f"{question}\n\n"
+        "3D medical cutaway simulation visualizing real human anatomy and extreme physiological reactions.\n\n"
+        "#Anatomy #HumanBody #3DAnimation #MedicalFacts #ScienceFacts"
+    )
+
+    youtube = get_youtube_client()
     body = {
-        "snippet": {"title": title, "description": desc[:4800], "tags": tags, "categoryId": "27", "defaultLanguage": "en", "defaultAudioLanguage": "en"},
-        "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False, "containsSyntheticMedia": True}
+        "snippet": {
+            "title": clean_title,
+            "description": desc,
+            "tags": build_tags(meta.get("tags")),
+            "categoryId": "27",
+            "defaultLanguage": "en",
+            "defaultAudioLanguage": "en"
+        },
+        "status": {
+            "privacyStatus": "private",
+            "selfDeclaredMadeForKids": False,
+            "containsSyntheticMedia": True
+        }
     }
-    req = yt.videos().insert(part="snippet,status", body=body, media_body=MediaFileUpload(vpath, chunksize=4 * 1024 * 1024, resumable=True, mimetype="video/mp4"))
+
+    media = MediaFileUpload(vid, chunksize=8*1024*1024, resumable=True, mimetype="video/mp4")
+    req = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
     resp = None
     while resp is None:
-        st, resp = req.next_chunk()
-        if st: print(f"Upload: {int(st.progress() * 100)}%")
-    vid = resp["id"]
-    print(f"[UPLOAD PRIVATE SUCCESS] id={vid} ep={ep} lang=en title={title}")
+        status, resp = req.next_chunk()
+        if status:
+            print(f"Upload progress: {int(status.progress() * 100)}%")
 
-    try:
-        q = sc.get("question") or f"Be honest — have you ever done this without knowing what happens inside? ({title})"
-        yt.commentThreads().insert(part="snippet", body={"snippet": {"videoId": vid, "topLevelComment": {"snippet": {"textOriginal": q}}}}).execute()
-    except Exception as e:
-        print("Comment note:", e)
+    vid_id = resp.get("id", "")
+    print(f"[UPLOAD PRIVATE SUCCESS] id={vid_id} lang=en title={clean_title}")
+    print(f"[PIN THIS COMMENT AFTER PUBLISH] {question}")
 
-    up.append({"id": vid, "ep": ep, "title": title, "topic": sc.get("topic", title), "privacy": "private", "lang": "en", "ts": datetime.now(timezone.utc).isoformat()})
-    json.dump(up[-200:], open("uploaded_videos.json", "w", encoding="utf-8"), indent=2)
-    hist = load_json("posted_history.json", [])
-    tkey = str(sc.get("topic") or title).strip()
-    if tkey and tkey not in hist: hist.append(tkey)
-    json.dump(hist[-300:], open("posted_history.json", "w", encoding="utf-8"), indent=2)
+    hist = []
+    if os.path.exists("posted_history.json"):
+        try:
+            hist = json.load(open("posted_history.json", "r", encoding="utf-8"))
+        except Exception:
+            hist = []
+    hist.append({
+        "episode": ep,
+        "topic": meta.get("topic", clean_title),
+        "title": clean_title,
+        "video_id": vid_id,
+        "uploaded_at": datetime.datetime.utcnow().isoformat() + "Z"
+    })
+    json.dump(hist[-200:], open("posted_history.json", "w", encoding="utf-8"), indent=2)
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:
+        print("UPLOAD ERROR:", e)
+        sys.exit(1)
