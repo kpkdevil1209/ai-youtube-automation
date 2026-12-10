@@ -1,4 +1,4 @@
-name: Auto Generate & Upload 3D Medical Short
+name: SILENT SIGNAL - Full Kaggle T4 AI Shorts Engine
 
 on:
   workflow_dispatch:
@@ -9,142 +9,174 @@ permissions:
   contents: write
 
 jobs:
-  render-and-upload:
+  run-pipeline:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+
     steps:
-      - name: Checkout repository
+      - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Setup Python & System Tools
+      - name: Setup Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: 'pip'
 
-      - name: Install Dependencies
+      - name: Fast Syntax Check
+        run: python -m py_compile *.py kaggle_render/*.py
+
+      - name: Cache Ollama Models
+        uses: actions/cache@v4
+        with:
+          path: ~/.ollama
+          key: ${{ runner.os }}-ollama-qwen2.5-3b-v3
+          restore-keys: |
+            ${{ runner.os }}-ollama-
+
+      - name: Install Dependencies & Scout Tools
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-          pip install -q kaggle six google-api-python-client google-auth-oauthlib google-auth-httplib2
-          rm -f final_*.mp4 *.log upload_meta.json /tmp/secret_token.pickle
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg
+          pip install -U pip
+          pip install -U requests google-api-python-client google-auth google-auth-oauthlib kaggle six python-slugify python-dateutil numpy
+          if ! command -v ollama >/dev/null 2>&1; then curl -fsSL https://ollama.com/install.sh | sh; fi
+          nohup ollama serve >/tmp/ollama.log 2>&1 &
+          for i in $(seq 1 15); do
+            curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1 && break
+            sleep 1
+          done
+          if ! ollama list | grep -q "qwen2.5:3b"; then
+            ok=0
+            for r in 1 2 3; do
+              if ollama pull "qwen2.5:3b"; then ok=1; break; fi
+              sleep 8
+            done
+            [ "$ok" -eq 1 ] || exit 1
+          fi
 
-      - name: Configure Kaggle Credentials
+      - name: Step 0 - Empire Safety Shield Check
+        env:
+          YOUTUBE_TOKEN_PICKLE: ${{ secrets.YOUTUBE_TOKEN_PICKLE }}
+        run: |
+          if [ -f empire_safety_shield.py ]; then python -u empire_safety_shield.py; fi
+
+      - name: Step 1 - Live Viral Trend & Verified Dossier Scout
+        run: |
+          pgrep -x ollama >/dev/null || (nohup ollama serve >/tmp/ollama.log 2>&1 & sleep 4)
+          rm -f trending_topic.json current_script.json final_audio.wav beat_meta.json subtitles* final_output.mp4 final_video.mp4 final_short.mp4
+          python -u viral_trend_agent.py
+
+      - name: Step 2 - Setup Kaggle Credentials
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+          KAGGLE_JSON: ${{ secrets.KAGGLE_JSON }}
         run: |
           mkdir -p ~/.kaggle
-          printf '{"username":"%s","key":"%s"}\n' "$KAGGLE_USERNAME" "$KAGGLE_KEY" > ~/.kaggle/kaggle.json
+          if [ -n "$KAGGLE_JSON" ]; then echo "$KAGGLE_JSON" > ~/.kaggle/kaggle.json
+          else echo "{\"username\":\"$KAGGLE_USERNAME\",\"key\":\"$KAGGLE_KEY\"}" > ~/.kaggle/kaggle.json; fi
           chmod 600 ~/.kaggle/kaggle.json
 
-      - name: Sync Dataset (State + render_stage34.py)
-        env:
-          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+      - name: Step 3 - Kaggle T4 x2 All-GPU (14B Script + Chatterbox + 12-Shot IP-Adapter/Wan2.1)
         run: |
-          mkdir -p assets_dir
-          [ -f posted_history.json ] || echo "[]" > posted_history.json
-          [ -f trending_topic.json ] || echo "{}" > trending_topic.json
-          cp posted_history.json assets_dir/
-          cp trending_topic.json assets_dir/
-          cp kaggle_render/render_stage34.py assets_dir/render_stage34.py
-          printf '{"title":"devil-insanity-assets","id":"%s/devil-insanity-assets","licenses":[{"name":"CC0-1.0"}]}\n' "$KAGGLE_USERNAME" > assets_dir/dataset-metadata.json
-          kaggle datasets version -p assets_dir -m "sync-$(date +%s)" --dir-mode zip || kaggle datasets create -p assets_dir --dir-mode zip
-          for i in $(seq 1 12); do
-            st=$(kaggle datasets status "$KAGGLE_USERNAME/devil-insanity-assets" 2>&1 || true)
-            echo "[Dataset $i/12] $st"
-            echo "$st" | grep -qi "ready" && break
-            sleep 5
+          rm -rf kaggle_assets && mkdir -p kaggle_assets
+          cp -f trending_topic.json kaggle_assets/
+          [ -f posted_history.json ] && cp -f posted_history.json kaggle_assets/ || true
+          KUSER=$(python3 -c 'import json, os; print(json.load(open(os.path.expanduser("~/.kaggle/kaggle.json")))["username"])')
+          python3 -c 'import json, sys; u=sys.argv[1]; json.dump({"title":"devil-insanity-assets","id":f"{u}/devil-insanity-assets","licenses":[{"name":"CC0-1.0"}]}, open("kaggle_assets/dataset-metadata.json","w"), indent=2)' "$KUSER"
+          kaggle datasets version -p kaggle_assets -m "Run ${{ github.run_number }}-${{ github.run_attempt }}" --dir-mode zip || kaggle datasets create -p kaggle_assets --dir-mode zip
+
+          echo "[*] Waiting for Kaggle dataset status ready..."
+          for d in $(seq 1 12); do
+            DS=$(kaggle datasets status "$KUSER/devil-insanity-assets" 2>&1 || true)
+            echo "[Dataset $d/12] $DS"
+            echo "$DS" | grep -qi "ready" && break
+            sleep 10
+          done
+          sleep 15
+
+          python3 -c 'import json, os, re; u=json.load(open(os.path.expanduser("~/.kaggle/kaggle.json")))["username"]; p="kaggle_render/kernel-metadata.json"; m=json.load(open(p)); s=re.sub(r"[^a-z0-9-]+","-",m.get("id",f"{u}/silent-signal-render-v2").split("/")[-1].lower()).strip("-") or "silent-signal-render-v2"; s="silent-signal-render-v2" if s=="devil-video-render-engine" else s; m["id"]=f"{u}/{s}"; m["title"]=s; m["enable_gpu"]=True; m["enable_internet"]=True; m["dataset_sources"]=[f"{u}/devil-insanity-assets"]; json.dump(m,open(p,"w"),indent=2); print("Synced:",m["id"])'
+          KERNEL_ID=$(python3 -c 'import json; print(json.load(open("kaggle_render/kernel-metadata.json"))["id"])')
+
+          for w in $(seq 1 4); do
+            CUR_ST=$(kaggle kernels status "$KERNEL_ID" 2>&1 || true)
+            echo "[Pre-Check $w/4] $CUR_ST"
+            echo "$CUR_ST" | grep -qi "cancel_acknowledged" || break
+            sleep 10
           done
 
-      - name: Push & Poll Kaggle T4 Kernel (Auto Slug Switch)
-        env:
-          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
-        run: |
-          SLUG="silent-signal-render-v2"
-          if [ -f kaggle_render/kernel-metadata.json ]; then
-            CUR=$(python3 -c "import json; print(json.load(open('kaggle_render/kernel-metadata.json')).get('id','').split('/')[-1])")
-            [ -n "$CUR" ] && SLUG="$CUR"
+          if echo "$CUR_ST" | grep -qi "cancel_acknowledged"; then
+            NEW_SLUG="silent-sig-v${{ github.run_number }}-${{ github.run_attempt }}-$(date +%s | tail -c 5)"
+            echo "[*] Bricked slug detected - switching to fresh kernel: $NEW_SLUG"
+            python3 -c 'import json, os, sys; ns=sys.argv[1]; u=json.load(open(os.path.expanduser("~/.kaggle/kaggle.json")))["username"]; p="kaggle_render/kernel-metadata.json"; m=json.load(open(p)); m["id"]=f"{u}/{ns}"; m["title"]=ns; m["enable_gpu"]=True; m["enable_internet"]=True; m["dataset_sources"]=[f"{u}/devil-insanity-assets"]; json.dump(m,open(p,"w"),indent=2)' "$NEW_SLUG"
+            KERNEL_ID=$(python3 -c 'import json; print(json.load(open("kaggle_render/kernel-metadata.json"))["id"])')
+            CUR_ST=""
           fi
-          ACTIVE_ID="$KAGGLE_USERNAME/$SLUG"
-          SWITCH=0
-          for i in 1 2 3 4; do
-            ST=$(kaggle kernels status "$ACTIVE_ID" 2>&1 || echo "NONE")
-            echo "[Pre-Check $i/4] $ST"
-            if echo "$ST" | grep -qiE "CANCEL_ACKNOWLEDGED|ERROR|QUEUED|RUNNING"; then
-              [ $i -eq 4 ] && SWITCH=1
-              echo "$ST" | grep -qiE "CANCEL_ACKNOWLEDGED|ERROR" && { SWITCH=1; break; }
-            else
-              break
+
+          if echo "$CUR_ST" | grep -qiE "queued|running"; then
+            echo "[*] Already active on Kaggle - attaching to existing run!"
+          else
+            set +e
+            PUSH_OUT=$(kaggle kernels push -p kaggle_render --accelerator NvidiaTeslaT4 2>&1)
+            PUSH_RC=$?
+            if [ $PUSH_RC -ne 0 ] && echo "$PUSH_OUT" | grep -qiE "unrecognized|invalid|accelerator"; then
+              PUSH_OUT=$(kaggle kernels push -p kaggle_render 2>&1); PUSH_RC=$?
             fi
-            sleep 5
-          done
-          if [ "$SWITCH" -eq 1 ]; then
-            SLUG="silent-sig-v${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}-$(date +%s | tail -c 5)"
-            ACTIVE_ID="$KAGGLE_USERNAME/$SLUG"
-            echo "Switching to fresh slug: $ACTIVE_ID"
+            set -e
+            echo "$PUSH_OUT"
+            if [ $PUSH_RC -ne 0 ] || echo "$PUSH_OUT" | grep -qi "409"; then
+              NEW_SLUG="silent-sig-v${{ github.run_number }}-${{ github.run_attempt }}-$(date +%s | tail -c 5)"
+              python3 -c 'import json, os, sys; ns=sys.argv[1]; u=json.load(open(os.path.expanduser("~/.kaggle/kaggle.json")))["username"]; p="kaggle_render/kernel-metadata.json"; m=json.load(open(p)); m["id"]=f"{u}/{ns}"; m["title"]=ns; m["enable_gpu"]=True; m["enable_internet"]=True; m["dataset_sources"]=[f"{u}/devil-insanity-assets"]; json.dump(m,open(p,"w"),indent=2)' "$NEW_SLUG"
+              kaggle kernels push -p kaggle_render --accelerator NvidiaTeslaT4 || kaggle kernels push -p kaggle_render
+              KERNEL_ID=$(python3 -c 'import json; print(json.load(open("kaggle_render/kernel-metadata.json"))["id"])')
+            fi
           fi
-          python3 - <<PY
-          import json
-          meta = {
-            "id": "$ACTIVE_ID",
-            "title": "$SLUG",
-            "code_file": "render_video.py",
-            "language": "python",
-            "kernel_type": "script",
-            "is_private": True,
-            "enable_gpu": True,
-            "enable_internet": True,
-            "machine_shape": "NvidiaTeslaT4",
-            "dataset_sources": ["$KAGGLE_USERNAME/devil-insanity-assets"],
-            "competition_sources": [],
-            "kernel_sources": [],
-            "model_sources": []
-          }
-          json.dump(meta, open("kaggle_render/kernel-metadata.json", "w"), indent=2)
-          PY
-          kaggle kernels push -p kaggle_render
-          for i in $(seq 1 95); do
-            sleep 25
-            ST=$(kaggle kernels status "$ACTIVE_ID" 2>&1 || true)
-            echo "[Poll $i/95] $ST"
-            if echo "$ST" | grep -qi "COMPLETE"; then
-              kaggle kernels output "$ACTIVE_ID" -p .
-              FOUND=$(find . -maxdepth 3 \( -name "final_short.mp4" -o -name "final_video.mp4" -o -name "final_output.mp4" \) | head -n 1)
-              if [ -z "$FOUND" ]; then
-                echo "No video generated! Logs:"
-                tail -n 100 *.log 2>/dev/null || true
-                exit 1
-              fi
-              [ "$FOUND" != "./final_output.mp4" ] && mv "$FOUND" final_output.mp4
-              exit 0
-            fi
-            if echo "$ST" | grep -qiE "ERROR|CANCEL_ACKNOWLEDGED"; then
-              kaggle kernels output "$ACTIVE_ID" -p . || true
-              tail -n 120 *.log 2>/dev/null || true
+
+          echo "[*] Polling Kaggle T4 x2 Kernel: $KERNEL_ID"
+          Q_COUNT=0
+          for i in $(seq 1 300); do
+            STATUS_OUT=$(kaggle kernels status "$KERNEL_ID" 2>&1 || true)
+            echo "[$i/300] $STATUS_OUT"
+            if echo "$STATUS_OUT" | grep -qi "complete"; then break; fi
+            if echo "$STATUS_OUT" | grep -qiE "error|cancelled"; then
+              kaggle kernels output "$KERNEL_ID" -p . || true
+              cat *.log 2>/dev/null || true
               exit 1
             fi
+            if echo "$STATUS_OUT" | grep -qi "queued"; then
+              Q_COUNT=$((Q_COUNT + 1))
+              if [ "$Q_COUNT" -ge 160 ]; then echo "[!] Still QUEUED after 40 min."; exit 1; fi
+            fi
+            sleep 15
           done
-          echo "Kaggle polling timeout"
-          exit 1
-
-      - name: Run QA Guard
-        run: python3 qa_guard_agent.py
-
-      - name: Decode token.pickle & Upload Private Short
-        env:
-          TP1: ${{ secrets.TOKEN_PICKLE }}
-          TP2: ${{ secrets.YOUTUBE_TOKEN_PICKLE }}
-        run: |
-          if [ -n "$TP1" ]; then
-            printf '%s' "$TP1" | tr -d '\r\n ' | base64 -d > /tmp/secret_token.pickle
-          elif [ -n "$TP2" ]; then
-            printf '%s' "$TP2" | tr -d '\r\n ' | base64 -d > /tmp/secret_token.pickle
+          kaggle kernels output "$KERNEL_ID" -p .
+          if [ ! -f final_output.mp4 ]; then
+            if [ -f final_short.mp4 ]; then mv -f final_short.mp4 final_output.mp4;
+            elif [ -f final_video.mp4 ]; then mv -f final_video.mp4 final_output.mp4; fi
           fi
-          python3 upload_video.py
-          rm -f /tmp/secret_token.pickle
+          ls -lh final_output.mp4 current_script.json
 
-      - name: Commit Updated History
+      - name: Step 4 - Technical QA & YouTube Global Upload
+        env:
+          YOUTUBE_TOKEN_PICKLE: ${{ secrets.YOUTUBE_TOKEN_PICKLE }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add posted_history.json
-          git diff --staged --quiet || (git commit -m "chore: update posted_history" && git push)
+          if [ -f qa_guard_agent.py ]; then python -u qa_guard_agent.py final_output.mp4; fi
+          python -u upload_video.py
+
+      - name: Step 5 - Comment Auto-Reply & Topic-Mining Bot
+        env:
+          YOUTUBE_TOKEN_PICKLE: ${{ secrets.YOUTUBE_TOKEN_PICKLE }}
+        run: |
+          pgrep -x ollama >/dev/null || (nohup ollama serve >/tmp/ollama.log 2>&1 & sleep 4)
+          python -u comment_reply_bot.py || true
+
+      - name: Step 6 - Save Pipeline State & Viewer Requests
+        run: |
+          git config --global user.name "Silent Signal Bot"
+          git config --global user.email "bot@silentsignal.local"
+          for f in posted_history.json trending_topic.json requested_topics.json uploaded_videos.json replied_comments.json safety_state.json kaggle_render/kernel-metadata.json; do
+            [ -f "$f" ] && git add "$f"
+          done
+          git commit -m "Save Silent Signal state [skip ci]" || echo "No state changes"
+          git pull --rebase origin main || true
+          git push origin main || true
